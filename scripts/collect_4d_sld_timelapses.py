@@ -146,6 +146,9 @@ def convert_ome_unit(value: Optional[str], unit: Optional[str], table: Dict[str,
 
 # Status values that mean showinf parsed the file successfully.
 HEALTHY_STATUSES = {"OK_4D", "OK_NON_4D"}
+# Unreadable .sld files below this size are SlideBook header-only "empty slides" (observed ~197 KB:
+# property sets only, no image records); real movies are megabytes to tens of gigabytes.
+EMPTY_SLIDE_MAX_BYTES = 1_000_000
 
 # 3i's native SBReadFile library appends a timing trace to the hard-coded RELATIVE name
 # "C:\\Java_SBReadFileJNI_openFile.txt" (a literal filename on Linux, megabytes per run) in the
@@ -165,8 +168,10 @@ def infer_cohort_year(sld_path: Path) -> str:
     Infers the experimental cohort year (e.g., '2023', '2024') from parent folder names
     or filename date prefixes (e.g., '20240514_Tadpole.sld'). Defaults to 'unclassified'.
     """
+    # Digit-boundary lookarounds instead of \b: folder names like "MF_2019_Fall" or "2021Summer"
+    # glue the year to underscores/letters, which \b (a word boundary) does not split.
     for part in reversed(sld_path.parts):
-        match = re.search(r"\b(201\d|202\d)\b", part)
+        match = re.search(r"(?<!\d)(201\d|202\d)(?!\d)", part)
         if match:
             return match.group(1)
     match_stem = re.search(r"(201\d|202\d)", sld_path.stem)
@@ -598,6 +603,17 @@ def audit_and_inspect_sld(
         )
     except ShowinfError as exc:
         status, summary = classify_showinf_error(exc.raw_stderr)
+        try:
+            size_b = sld_path.stat().st_size
+        except OSError:
+            size_b = -1
+        if status == "OTHER_ERR" and 0 <= size_b < EMPTY_SLIDE_MAX_BYTES:
+            # ~200 KB .sld files that the SlideBook reader cannot open hold only SlideBook's
+            # hardware/property-set header and no image records (slide created, nothing saved).
+            status = "EMPTY_SLIDE_HEADER_ONLY"
+            summary = (f"{size_b} bytes: SlideBook settings header only, no image records "
+                       "(slide created but no images saved). " + summary)[:300]
+            return [], make_health_record(sld_path, source_root, status, summary), summary
         return [], make_health_record(sld_path, source_root, status, summary), str(exc)
     except (ET.ParseError, ValueError, OSError) as exc:
         summary = f"{type(exc).__name__}: {exc}"[:300]

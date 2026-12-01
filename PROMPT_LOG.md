@@ -741,3 +741,48 @@ This file serves as persistent local memory for AI agents operating in this repo
     - models `/sciclone/data10/jbusbin/mito_pipeline/models/` (v2 kept for reference; config uses v3);
     - QC PNGs `/sciclone/scr30/jbusbin/mito_qc_png/`;
     - job scripts `/sciclone/scr30/jbusbin/mito_jobs/` (bench_run.sh, temporal_ab.sh, mergepct_sweep.sh, check_ilp.sh, tests_full.sh).
+
+---
+
+## Session 2026-11-30 — Globus transfer prep on the lab PC (Claude Opus 5.5)
+- The user is at the lab PC preparing the Globus transfer of the archive (~6 TB). Plan: name pre-filter → dedupe → batch list → 5–10 file pilot → bulk.
+- **Working lab-PC paths (confirmed by the user)**:
+  - plasmid CSV `C:\Users\BestmanLab\Desktop\Plasmid_Primer_List_Bestman_Lab.csv` (downloaded with `scp` from `/sciclone/data10/jbusbin/bestman_lab_data/`);
+  - results folder `C:\Users\BestmanLab\Desktop\mito_filter_results`.
+- Step D1 (names-file test) passed on the lab PC: MITO 1, MITO_PHOTOACTIVATABLE 1. The earlier argument error was empty PowerShell variables (set in another window).
+- **Next**: E (scan the drive) → F (duplicates) → G (`globus_batch.txt` + GB total) → the user sends counts → choose web app vs batch → pilot transfer → I verify on SciClone.
+- **Transfer destination changed (2026-11-30)**:
+  - The PI created the group `jeblab` and the shared dir `/sciclone/scr10/jeblab` (setgid, `drwxrws---`, owner jebestman). jbusbin is a member.
+  - Created `/sciclone/scr10/jeblab/bestman_lab_data/archive/` (2770, group jeblab).
+  - Default ACLs are NOT supported on scr10 (NFS: "Operation not supported"), so group permissions depend on each writer's umask. jbusbin's umask is 0077, so files created by hand/pipeline are `-rw-------` unless umask 007 is set. Globus wrote the pilot as `rw-r--r--` (group-readable).
+  - **TODO**:
+    - after the bulk transfer, `chmod -R g+rX` on the archive;
+    - when the pipeline moves to jeblab (`MITO_DATA_ROOT=/sciclone/scr10/jeblab/mito_pipeline`), set `umask 007` in jobs;
+    - confirm with the PI/RC whether scr10 is purged (it is scratch; the backup drive stays the master copy of raw data);
+    - delete the pilot copies in `/sciclone/data10/jbusbin/bestman_lab_data/archive/` (8 files, 42 MB) once the user approves.
+  - Pilot findings:
+    - 5 of 8 smallest MITO `.sld` (0.2 MB each) are header-only empty slides (SlideBook property sets only, no image records);
+    - 3 readable but not 4D;
+    - cohort-year inference misses "MF_2019_Fall".
+    - Collector fixes pending: an EMPTY_SLIDE status; folder-year regex.
+- **Bulk MITO transfer started (2026-11-30)**:
+  - drive F: → `/sciclone/scr10/jeblab/bestman_lab_data/archive/`, label `mito_bulk_MITO_jeblab`;
+  - rate 73.2 MB/s; 223 movies, ~1.56e12 bytes → ~6 h incl. verification;
+  - REVIEW (322 movies, ~1.73e12 bytes, ~6.6 h) waits for the PI.
+- The ~197 KB `.sld` files are confirmed header-only empty slides (no companion folders; the listing of `F:\_SLD DATA FOLDERs_\2021Summer\2021summer_JEB`).
+- That folder also holds `.sld.TMP` (excluded by the list), `-corrupt.sld` (likely in MITO; the scan will flag it), `-more.sld` continuation files, and calibration/test slides (beads, pollen, FRAP, zebrafish).
+- **Pending**:
+  - the user's OK to delete the 8 pilot copies in `/sciclone/data10/jbusbin/bestman_lab_data/archive/`;
+  - after arrival: scan, `chmod -R g+rX`, canary;
+  - collector fixes (EMPTY_SLIDE status, folder-year regex e.g. "MF_2019_Fall").
+- **Later (same day)**:
+  - Pilot copies deleted from `/sciclone/data10/jbusbin/bestman_lab_data/archive/` (user approved).
+  - Collector fixes done: folder-year regex with digit lookarounds; `EMPTY_SLIDE_HEADER_ONLY` (< 1 MB unreadable `.sld`); test 01p; guide table updated. 45/45 tests.
+  - The user left while MITO transfers (~6 h from ~19:10).
+  - **Next session**:
+    1. Check Globus completion (the user reports).
+    2. Scan the archive: `collect … --mode scan-only --plasmid-csv … --mito-filter report` (or `submit_full_run.bash scan` with `--source-dir /sciclone/scr10/jeblab/bestman_lab_data/archive`).
+    3. `chmod -R g+rX` the archive.
+    4. Decide the pipeline storage root under jeblab plus `umask 007` for jobs.
+    5. Canary on real movies.
+    6. Ask the PI about REVIEW decisions and the scr10 purge policy.

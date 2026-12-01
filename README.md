@@ -290,3 +290,17 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
     - event persistence counted in frames is protocol-dependent (3 frames = 6 min at 120 s), so consider seconds;
     - consider an analysis frame window (the user prefers the cleaner early frames);
     - event calls still over-predict about 3–4× on synthetic data.
+- **2026-11-30 (Claude Opus 5.5)**: archive transfer to lab-group storage and collector fixes.
+  - **User**:
+    - name-filtered the 8.66 TB backup drive on the lab PC: 4,739 MITO / 4,445 REVIEW / 2,044 MITO_PHOTOACTIVATABLE / 18,741 NOT_MITO files; 1,366 raw `.sld`; 13 duplicate copies removed;
+    - started the Globus transfer of **MITO: 223 movies, 1,450.9 GiB, ~73 MB/s, ~6 h** from drive F: to **`/sciclone/scr10/jeblab/bestman_lab_data/archive/`** (new lab group `jeblab`, setgid, group-only);
+    - REVIEW (322 movies, 1,615.2 GiB) waits for the PI.
+    - The pilot copies in the user's personal `data10` were deleted (user approved).
+  - **Notes**:
+    - scr10 does not support default ACLs, so group write depends on each writer's umask; Globus writes group-readable files;
+    - whether scr10 is purged must be confirmed (the backup drive stays the master copy).
+  - **Collector**:
+    - cohort years are now found in folder names glued to `_`/letters (`MF_2019_Fall`, `2021Summer`);
+    - unreadable `.sld` < 1 MB get the new status **`EMPTY_SLIDE_HEADER_ONLY`** (SlideBook settings header only; the pilot found five ~197 KB examples);
+    - test 01p; the Windows guide's status table is updated.
+  - **45/45 tests pass.**

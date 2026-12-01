@@ -465,6 +465,26 @@ class TestMito4DPipelineSuite(unittest.TestCase):
             prov = json.loads((out / "extraction_provenance.json").read_text())
             self.assertEqual(prov["mito_construct_filter"]["mode"], mode)
 
+    def test_01p_folder_years_and_empty_slide_status(self):
+        """Cohort years are found in folder names glued to underscores/letters ("MF_2019_Fall",
+        "2021Summer"); unreadable header-only ~200 KB .sld files get EMPTY_SLIDE_HEADER_ONLY."""
+        self.assertEqual(sld_mod.infer_cohort_year(Path("MF legacy/MF_2019_Fall/Nov21 mlsEGFP_P117_UASRFP.sld")), "2019")
+        self.assertEqual(sld_mod.infer_cohort_year(Path("_SLD DATA FOLDERs_/2021Summer/x/abc.sld")), "2021")
+        self.assertEqual(sld_mod.infer_cohort_year(Path("lab/run_20190/abc.sld")), "unclassified")
+        if sys.platform.startswith("win"):
+            self.skipTest("Fake showinf shell script requires a POSIX shell")
+        fake = self.tmp_dir / "showinf"
+        fake.write_text("#!/bin/sh\necho 'Failure during the reader initialization' >&2\nexit 1\n")
+        fake.chmod(0o755)
+        small = self.tmp_dir / "2021june1mon5.sld"
+        small.write_bytes(b"l\x00\x02\x02II\x00\x01" + b"P" * 8 + b"\x01" * 197_500)
+        _, rec, _ = sld_mod.audit_and_inspect_sld(small, self.tmp_dir, str(fake), dict(os.environ), 15, 10, 2)
+        self.assertEqual(rec.status, "EMPTY_SLIDE_HEADER_ONLY")
+        big = self.tmp_dir / "real_movie.sld"
+        big.write_bytes(b"\x01" * 1_200_000)
+        _, rec2, _ = sld_mod.audit_and_inspect_sld(big, self.tmp_dir, str(fake), dict(os.environ), 15, 10, 2)
+        self.assertEqual(rec2.status, "OTHER_ERR")
+
     def test_01n_inventory_calibration_units(self):
         """Verifies the inventory reports um and seconds even when OME stores nm and DeltaT in ms."""
         series = sld_mod.parse_ome_xml_metadata(

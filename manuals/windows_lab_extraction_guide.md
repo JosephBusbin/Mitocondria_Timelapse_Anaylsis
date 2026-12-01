@@ -312,6 +312,7 @@ Columns:
 | `SKIPPED_TEMP_OR_LOCK` | Name starts with `~`, `.~`, `._`, `.#`, or `temp` (never opened) | Ignore; close SlideBook if it is still running |
 | `UNREADABLE_FILE` | Windows denied access to the file | Check permissions or locks |
 | `EMPTY_OR_NULL_FILE` | First 4 KB are all zeros | Crashed acquisition; the data is unrecoverable |
+| `EMPTY_SLIDE_HEADER_ONLY` | Unreadable `.sld` under 1 MB (typically ~197 KB): only SlideBook's settings header, no image records | Slide created but no images saved; nothing to recover, safe to ignore |
 | `SLIDEBOOK_IMAGE_RECORDS_ERR` | 3i reader could not read the Image Records table | See causes 1, 2, and 4 above |
 | `MISSING_SB6_READER` | Bio-Formats fell back to its built-in reader and crashed | `SlideBook6Reader.jar` was not found: re-run setup, then activate |
 | `JNI_OR_JAVA_ERR` | Native library, class-path, or out-of-memory failure | Re-run setup; try `--workers 1` |
