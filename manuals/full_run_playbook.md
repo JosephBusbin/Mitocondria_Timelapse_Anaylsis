@@ -125,8 +125,10 @@ bash scripts/submit_full_run.bash canary --execute
   - `bash scripts/submit_full_run.bash status --execute`.
 
 ### Human gate (between the canary and Stages 4–5)
-1. **Retrain ilastik** on 3 diverse **QC-PASS** canary movies (`$MITO_SCRATCH_ROOT/<cohort>/<movie>/<movie>_mito_norm.tif`). Follow `manuals/ilastik_training_protocol.md` and copy the `.ilp` to `$MITO_MODELS_DIR`. The Stage 4 hash includes the `.ilp` contents, so a new model re-runs Stage 4–5 for every movie automatically.
-   - **Before Phase F, run the pre-flight check** (`scripts/check_ilastik_project.py`, manual Step 7) with `--cell-mask` from one training movie. Only continue on **READY**.
+1. **Retrain ilastik if needed** on a **stratified** sample of QC-PASS movies (strata: acquisition year, the current model's failure modes, references, acquisition variables), built with `scripts/make_ilastik_training_sample.py`. Follow `manuals/ilastik_training_protocol.md` (the v4 sample, 2026-12-03, has 11 stacks) and copy the `.ilp` to `$MITO_MODELS_DIR`. The Stage 4 hash includes the `.ilp` contents, so a new model re-runs Stage 4–5 for every movie automatically.
+   - *Changed 2026-12-04:* this step used to say "3 diverse canary movies"; v1–v3 were in practice each trained on one practice movie, which did not generalise across the archive.
+   - **Before Phase F, run the pre-flight check** (`scripts/check_ilastik_project.py`, protocol Step 8). Only continue on **READY**. With a multi-stack project, do **not** pass `--cell-mask`: it tests every stack's Background strokes against one movie's mask. The in-cell rule is checked by the Stage 4 foreground fraction instead.
+   - **Validate the new model against the old one** in an isolated test run (protocol Step 9) before switching `project_file`.
    - Then **trial the model on one canary movie**: `bash scripts/run_pipeline_slurm.bash` via `srun` with `--stages 4`. Check that the log line `[STAGE 4A] Foreground (P > 0.5) covers X% of the cell mask` shows a minority (typically a few % to ~25%), not ~100%.
    - If Stage 4 exits with **code 5** (`FAIL_IMPLAUSIBLE_FOREGROUND`), the model calls most of the cell mitochondria. Retrain; do not override.
 2. **Validation sample**: plan the randomized sample as described in `manuals/future_task_representative_sample_validation.md`. Movies used for training must not be in the sample. The Cellpose comparison runs on the hima GPUs.
@@ -145,8 +147,12 @@ bash scripts/submit_full_run.bash stage3 --execute
 bash scripts/submit_full_run.bash stage45 --execute
 ```
 - One array per Stage 3 array: same movie list, so the same task number means the same movie. Each task uses 4 cores (ilastik threads + parallel watershed frames).
-- `aftercorr` starts task *i* as soon as Stage 3 task *i* has succeeded, so Stage 4 runs while Stage 3 is still finishing others.
-- `--kill-on-invalid-dep=yes` cancels the tasks whose Stage 3 failed (for example QC exit 3) instead of leaving them pending forever.
+- Each Stage 4–5 array waits (`afterany`) for its **whole** Stage 3 array to finish.
+  - Changed 2026-12-04. Previously `aftercorr` + `--kill-on-invalid-dep=yes` let task *i* start right after Stage 3 task *i*.
+  - That cancelled 14 throttled tasks in mito_run1: their Stage 3 task's record aged out of Slurm (about 5 min) while they were still pending, so the dependency became invalid.
+- Slurm no longer decides correctness; the task does.
+  - A movie whose Stage 3 failed QC exits 3 at once and is never retried.
+  - A movie whose Stage 3 never completed (for example a timeout) exits 1. `retry stage45` resubmits it after the Stage 3 retry.
 - The command refuses to run until a valid `.ilp` exists (`--allow-fallback` = test run with the built-in estimator).
 - While Stage 3 arrays are still queued, Stage 4–5 gets only the part of the 20% cap that is left. The dry run prints `scontrol update ... ArrayTaskThrottle=N` lines; use them to raise the throttle once Stage 3 is finished.
 
@@ -176,7 +182,7 @@ bash scripts/submit_full_run.bash aggregate --execute
   - For `stage45`, it also resubmits tasks that were cancelled before starting because their Stage 3 failed, once that Stage 3 has succeeded in a retry.
   - After a scan retry, re-merge with `bash scripts/submit_full_run.bash merge --execute`.
 - **Resume / re-run safely:** each finished stage writes `<movie>_stage<N>.done`.
-  - The marker contains a hash of that stage's config section, the stage scripts, the git commit, the input movie (and, for Stage 4, the `.ilp`).
+  - The marker contains a hash of that stage's config section, the stage scripts and the input movie (and, for Stage 4, the `.ilp`). The git commit is *not* hashed; it is recorded in the run manifest (`git_sha`) only. So changes to the wrapper or orchestrator re-run nothing.
   - Re-submitting anything skips the stages that are already done with the same settings. Changing a Stage 4 setting re-runs Stages 4–5 only. Editing a comment re-runs nothing.
   - `--force` (passed to `run_pipeline_slurm.bash`) ignores the markers. Use it, for example, with `--stages 3` to regenerate a training stack after its intermediates were cleaned up.
 - **Logs:** `/sciclone/scr30/$USER/mito_logs/$MITO_RUN_ID/<job name>_<array job id>_<task>.out` and `.err`.

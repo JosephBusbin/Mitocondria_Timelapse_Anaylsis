@@ -991,3 +991,67 @@ This file serves as persistent local memory for AI agents operating in this repo
 - **Runtime/memory** (sacct; smk peak = step .0, bash = .batch): per-stage elapsed and peak RSS match within sampling noise. Sum of job elapsed: smk 213 min vs bash 234 min (bash includes ALR03's 15-min canary TIMEOUT). Stage 4 requests are per movie in smk (7–64 GB vs 25–148 GB class maxima) with no OOM at mem_scale 1.75. End-to-end: smk 56 min for all 10; bash had 3 M movies cancelled (Dependency) and finished only in retry 746435 the next morning.
 - **Issues found (no workflow/ edits made)**: (1) Slurm logs and a second `.snakemake/` go to the launch cwd (`<root>/logs/slurm`), not `<run_dir>/logs/slurm` as the README says; (2) `activate_snakemake.sh` prints "module load slurm/bora failed" on compute nodes (no Lmod `module` in batch shells), harmless because sbatch's env is inherited; (3) plugin jobs run work in step `.0`, so MaxRSS must be read there, not `.batch`; (4) run_manifest `git_sha` = 86dee90 although the tree had uncommitted synced code (dirty state not recorded; same weakness as the bash driver); (5) sacct under-reports peak RSS of the ~10 s Stage 5 jobs.
 - **Handoff**: worktree holds the uncommitted sync (11 modified + 14 untracked files in scripts/, pipeline_config.yaml). Fork looks merge-ready after rebasing onto main once the production code is committed; fix the README slurm-logdir statement first. Storage root (493 MB per du, with labels and Probabilities kept) can be deleted on the user's OK.
+- **2026-12-04 — user decisions executed (a–e), docs, investigation** (Claude Opus 5.5, session c452e753):
+  - **User asked for**:
+    - keep both drivers (bash, Snakemake) on separate branches and run them in parallel;
+    - a year-stratified ilastik sample, with the method documented (plus a general "train on the widest variation" rule);
+    - a–e: delete the truncated extract, exclude duplicates, fix the dependency and QC issues, keep `mito_norm`, delete the Snakemake test root.
+  - **(a) and (e)**:
+    - Deleted the truncated `…compiled__S29…D6_45_T7_L_-_1.ome.tif` (669 MB partial; not in the dedup list; sidecar kept).
+    - Saved the Snakemake evidence (153 KB) to `<mito_run1>/snakemake_comparison/`, then deleted `/sciclone/scr30/jbusbin/mito_snakemake_run1`.
+    - Reset the Snakemake worktree to a clean `86dee90`: the 25 synced files were verified byte-identical to main and discarded; nothing committed.
+  - **(b)**: `<mito_run1>/movie_exclusions.csv` excludes:
+    - `D4_45_b__S04`, keeping `D5_45__S03`. The lab export log shows capture 2020-03-02 = D5.
+    - `compiled__S16`, keeping `D3_45_b__S02` (captured 2020-02-29 = D3).
+    - `02apr2025…t1d1__S12` (wrong target, see below).
+    - `aggregate_results.py` gained `--exclusions` (default `<run>/movie_exclusions.csv`). Re-aggregated: **82 complete, 1 failed, 3 excluded**.
+  - **(c) dependency fix**: `plan_full_run.py` stage45 now uses `afterany:<whole stage3 array>` and drops `--kill-on-invalid-dep`; the wrapper's own Stage 3 check gives exit 3 or 1. Test 09g and `manuals/full_run_playbook.md` were updated.
+  - **(c) contrast QC: investigated and NOT changed.**
+    - Diagnostic `/sciclone/scr30/jbusbin/qc_contrast_diag/` (srun 770328) shows frame 0 of 02apr2025 S12 contains real TOMM20 mitochondria in a multi-cell field.
+    - The 12-01 value of 0.75 σ was measured in the golgi-channel mask. The 32.8 σ is real.
+    - The actual fault: the mito mask kept an edge blob (1066 µm³ = 19 % of the mask; crop x 836–952/952) that drifts 2.3 µm/frame out of view.
+    - Whole-field contrast (18 σ) and raw split-half r (−0.11, but 0.85 on the true 2.06 σ fail) are both unusable as QC gates.
+    - **Survey: 18/86 movies keep < 40 % of the mask; 28 crops touch the image edge.** Cell selection is the open design issue for the user.
+  - **(d)**: `hpc_run.keep_intermediates_after_complete: [mito_norm, probabilities]` (config, `DEFAULT_HPC_RUN` and wrapper cleanup). Not hashed. Test 09e was updated.
+  - **Tests**: 49/49 OK (3 skipped), srun on bora.
+    - The first attempt errored on test 05b only because TMPDIR was on NFS scr30 (`.nfs` files); node-local TMPDIR is fine.
+  - **ilastik v4 sample**:
+    - Added the 11th movie, `2019_June20_MF004 S10` (0.289 µm/px objective), and year strata in `selection.csv`.
+    - 11/11 stacks, 1.2 GB, at `/sciclone/data10/jbusbin/mito_pipeline/ilastik_training/v4_sample_2026-12-03/`.
+    - Method documented in `manuals/ilastik_training_protocol.md` ("Training-sample design").
+  - **Docs**: README user and agent changelog entries; memory `two-drivers-and-stratified-training`.
+  - **Open**:
+    - cell selection for multi-cell fields (decision);
+    - commit the work (user to ask);
+    - Snakemake README log-location fix on its branch;
+    - Stage 4 memory refit;
+    - REVIEW run after the user's sort;
+    - dedup by content signature.
+
+## 2026-12-04 (late), Claude Opus 5.5, session c452e753: exclusion register, protocol review, pre-commit fixes
+- **User request**:
+  - multi-cell fields: analyse every cell separately; drop any cell that does not stay in view or comes near the frame edges, with strict criteria;
+  - keep a tally of every exclusion, with its reason and where it was found, referencing the logs;
+  - a subagent should bring `manuals/ilastik_training_protocol.md` fully up to date and workable, and I should check its work;
+  - the user commits after my go-ahead, then trains ilastik.
+- **Actions**:
+  - **`DATA_EXCLUSIONS.md`** (new, repo root): file, series and movie tallies for mito_run1, each entry with its evidence and paths. A README pointer was added.
+  - **Protocol**: the subagent rewrote it for v4 (566 lines). I reviewed it end to end:
+    - class order: `Mitochondria` first matches `foreground_class_index: 0`;
+    - the provenance keys used in 9d exist (`stage4a_foreground_fraction_of_cell`, `stage4_status`, `stage4_segmentation_metrics.ilastik_model`);
+    - the dashboard and manifest columns exist; the run root resolves to `$VAL/mito_runs`;
+    - Step 9b, run in the scratchpad: 4 changes, 11 + 9 movies, all 20 inputs exist;
+    - Step 9c Stage 3 dry run: 20 movies, arrays S 8 / M 10 / L 2 (hima), logs in `mito_logs/ilastik_v4_val`;
+    - added a note that the trailing comments on the changed lines still mention v3.
+  - **Wrapper `scripts/run_pipeline_slurm.bash`**:
+    - the keep list is now read through `plan_full_run.load_hpc_run`, so the default applies when the key is absent;
+    - if the config cannot be read, it fails safe to `mito_norm probabilities`;
+    - the header no longer says the git HEAD is hashed.
+    - Checked with: mito_run1 config → default; v4_val config → list; explicit `[]` → none.
+  - **`manuals/full_run_playbook.md`**: the human gate now uses the stratified sample, Step 8 without `--cell-mask`, and Step 9 validation; the marker text no longer lists the git commit.
+  - **Tests**: 49/49 OK (3 skipped), srun on bora with node-local TMPDIR.
+- **Handoff / next**:
+  1. The user commits on `fix/reconcile-io-scripts`, then trains v4 per the protocol.
+  2. Step 9 validation needs the user's OK for cluster use (~20 jobs, ~50 GB scr30, ~1.5–3 h).
+  3. The per-cell multi-cell design is pending user approval; it touches Stage 3, the wrapper, aggregate, QC, the sample script, tests and docs. After that comes the Snakemake branch.
+  4. A full v4 rerun of mito_run1 needs Stage 3 regenerated: their `mito_norm` was deleted, and the per-cell change will invalidate the Stage 3 markers anyway.

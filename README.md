@@ -30,7 +30,7 @@ srun -p hima --gres=gpu:1 -c4 --mem=32G -t 01:00:00 bash scripts/setup_gpu_env.b
 bash scripts/submit_full_run.bash scan   --run-id RUN --source-dir <raw .sld dir> --plasmid-csv <plasmid table> --chain-extract
 bash scripts/submit_full_run.bash canary --run-id RUN
 bash scripts/submit_full_run.bash stage3 --run-id RUN
-#   human gate: retrain ilastik on canary QC-PASS movies; check it with scripts/check_ilastik_project.py
+#   human gate: retrain ilastik on a stratified QC-PASS sample (manuals/ilastik_training_protocol.md); check + validate it
 bash scripts/submit_full_run.bash stage45   --run-id RUN
 bash scripts/submit_full_run.bash aggregate --run-id RUN
 bash scripts/submit_full_run.bash status    --run-id RUN --execute
@@ -48,12 +48,13 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
 - `manuals/windows_lab_extraction_guide.md`: lab PC setup and extraction options (including the construct filter).
 - `manuals/construct_filter_guide.md`: the filename filter, review CSV and overrides.
 - `manuals/ilastik_training_protocol.md`: training rules (in-cell Background!) and the pre-flight check (Step 7).
+- `DATA_EXCLUSIONS.md`: register of every exclusion (file / series / movie): what, why, evidence and where to look. Update it with each run's `movie_exclusions.csv`.
 - `manuals/future_task_representative_sample_validation.md`: the planned validation on a random sample of real data, including watershed vs Cellpose and fission/fusion validation.
 - QC and testing tools:
   - `scripts/qc_pipeline_outputs.py`: per-stage QC report.
   - `scripts/synthetic_benchmark.py`: ground-truth benchmark.
   - `scripts/check_ilastik_project.py`: `.ilp` pre-flight check.
-  - `scripts/test_pipeline_suite.py`: 43 tests; run on a compute node.
+  - `scripts/test_pipeline_suite.py`: 49 tests; run on a compute node (node-local TMPDIR).
 - Known limits (2026-11-24):
   - Fission/fusion counts are over-called in crowded regions (synthetic: about 15 predicted vs 3 true per type), so treat them as upper bounds until validated.
   - The only real test movie with signal so far is practice Series #39.
@@ -75,6 +76,21 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
     - `run_arbor_and_mitolandscape.py`: SNT auto-trace and 4D MitoLandscape compartment profiling.
     - `run_pipeline_slurm.bash`: Slurm batch execution script for the SciClone cluster.
 - **2026-11-23 (commit `1b9bcfd`)**: Recovered and committed the previously missing `scripts/tiff_io.py`, plus two divergent drafts: `collect_4d_sld_timelapses_partial_update.py` and `setup_lab_windows_partial_update.ps1` (repo root).
+
+- **2026-11-30 → 2026-12-04 (user, lab PC + decisions)**:
+  - **Globus transfers to `/sciclone/scr10/jeblab/bestman_lab_data/archive`**: MITO (223 `.sld`) and REVIEW (322 `.sld`; task `8a775839-…`, 1.73 TB, 0 faults). The archive now holds 545 files / 3.0 TB.
+  - **Uploads to `…/manifests/`**:
+    - lab-PC filter results (MITO / REVIEW / PILOT lists, Globus batch, duplicates, classification of 29,969 rows);
+    - `lab_records_2026-12-02/`, a robocopy of F: `.log/.txt/.csv/.xlsx/...`, partial: 102 long-path files not collected, deliberately not re-uploaded.
+  - **Checks** confirmed that the two SLIDEBOOK_IMAGE_RECORDS_ERR files are damaged at the source and the 5 empty slides are header-only everywhere.
+  - **Decisions**:
+    - leave out the static z-stacks; include the short-4D tier; build the mito-derived mask option;
+    - keep **both** drivers, the bash/Slurm one and Snakemake, on separate branches and run them in parallel as cross-checks;
+    - the **ilastik training sample is stratified by acquisition year** (method in `manuals/ilastik_training_protocol.md`);
+    - delete the truncated extract and the Snakemake test root; exclude duplicates; keep `mito_norm` after runs;
+    - **multi-cell fields: analyse every cell separately, keep only cells that stay in view and well away from the frame edges (strict criteria)**;
+    - keep a register of every exclusion with its reason and the logs or records it came from (`DATA_EXCLUSIONS.md`).
+  - Hand-sorting the REVIEW files is in progress.
 
 ### Agent Modifications
 - **2026-11-10 10:13–10:20**:
@@ -304,3 +320,48 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
     - unreadable `.sld` < 1 MB get the new status **`EMPTY_SLIDE_HEADER_ONLY`** (SlideBook settings header only; the pilot found five ~197 KB examples);
     - test 01p; the Windows guide's status table is updated.
   - **45/45 tests pass.**
+
+- **2026-12-01 → 2026-12-04 (Claude Opus 5.5, session c452e753; details in PROMPT_LOG.md)**:
+  - **Archive familiarisation and options**:
+    - **Channel identity**: the collector records channel names, wavelengths, roles and confidence, and writes a per-movie `.channels.json` sidecar.
+    - **Mapping**: Stage 3 resolves channels per movie (override CSV → sidecar → config).
+    - **Cell mask**: `stage3_preprocessing.cell_mask.source: cell_channel|mito|auto`. The mito-derived mask was calibrated on 5 cytosolic movies (σ 1.0 µm, closing 3.0 µm).
+    - **Short tier**: `hpc_run.collector.short_min_t` adds a short-4D `analysis_tier`.
+    - **Watershed speedup**: bbox-local strict re-seeding, 587 s → 36 s per 3 frames with identical labels.
+    - **New scripts**: `inventory_overview.py`, `index_lab_records.py` (lab-record index and the metadata reference check).
+  - **First full MITO run `mito_run1_2026-12-02`** (run-local config: `cell_mask.source: auto`, `min_c: 1`, `short_min_t: 4`):
+    - 86 deduplicated movies; **82 complete, 1 QC no-signal stop, 3 excluded** (`movie_exclusions.csv`: two duplicate pairs, one wrong-target movie);
+    - results in `<run>/results/` and `outputs/_runs/mito_run1_2026-12-02/`.
+  - **Lab records** (`manifests/lab_records_index_2026-12-02/FINDINGS.md`):
+    - the SlideBook export logs agree with the `.sld` metadata (dt to 4 significant figures);
+    - kept as a reference check for future users.
+  - **Snakemake front-end** (branch `feat/snakemake`, kept separate):
+    - first 10-movie run, *driver-equivalent up to ilastik nondeterminism*;
+    - ilastik's probability map varies by one float32 step at P≈0.5 between identical runs, so ~0.1 % of spots can differ;
+    - evidence in `<run>/snakemake_comparison/`.
+  - **Fixes 2026-12-04**:
+    - **Stage 4–5 dependency**: `afterany` on the whole Stage 3 array. The old `aftercorr` + `--kill-on-invalid-dep` cancelled throttled tasks once Stage 3 records aged out of Slurm.
+    - **`hpc_run.keep_intermediates_after_complete`** (default `[mito_norm, probabilities]`) keeps the QC and training inputs.
+    - **`aggregate_results.py --exclusions`** (default `<run>/movie_exclusions.csv`): excluded movies stay in the dashboard but leave the counts.
+    - Tests 09e/09g were updated; **49/49 pass**.
+  - **Investigated and NOT changed: the raw-contrast QC.**
+    - The suspect "empty" 2025 movie has real TOMM20 signal.
+    - Its mito-derived mask picked an edge blob in a multi-cell field.
+    - Survey: 18/86 movies keep < 40 % of the mask, and 28 crops touch the image edge. **Cell selection for multi-cell fields is the open issue.**
+  - **ilastik v4 training sample**:
+    - `$MITO_DATA_ROOT/ilastik_training/v4_sample_2026-12-03/`: 11 stacks, first/mid/last frames, 1.2 GB;
+    - stratified by year (2019/2020/2021/2025) × v3 failure mode / reference / acquisition variables;
+    - built with the new `scripts/make_ilastik_training_sample.py`.
+  - **Exclusion register and training manual (2026-12-04, evening)**:
+    - **`DATA_EXCLUSIONS.md`** (new): a tally of every file-, series- and movie-level exclusion in mito_run1, each with its reason, its evidence and where that evidence is (lab export logs, scan audit, provenance). Both cited export logs were verified to exist.
+    - **`manuals/ilastik_training_protocol.md` rewritten for v4** (protocol subagent, then reviewed):
+      - 11 steps from download to the provenance record;
+      - the v3 feature matrix as read from `bestman_mito_2d_v3.ilp`;
+      - labels per stratum;
+      - Step 9, an isolated v3-vs-v4 validation on 20 movies (11 sample + 9 held-out canary). Its config `sed`, movie-list script and Stage 3 dry run were checked: 4 changes, 11 + 9 movies, arrays S 8 / M 10 / L 2.
+    - **Wrapper**: `keep_intermediates_after_complete` is now read through `plan_full_run.load_hpc_run`.
+      - A config without the key now keeps `mito_norm` + `probabilities` (before, it kept nothing; mito_run1's run config has no key).
+      - An explicit `[]` keeps none.
+      - The header comment no longer claims the git HEAD is hashed.
+    - **Playbook**: the human gate now uses a stratified sample and the protocol's Step 8 check (no `--cell-mask` for multi-stack projects) and Step 9 validation. The marker description no longer lists the git commit.
+    - Tests **49/49 OK** (3 skipped), srun on bora.

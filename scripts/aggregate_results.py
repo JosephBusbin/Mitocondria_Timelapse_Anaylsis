@@ -261,8 +261,22 @@ def failure_reason(row: Dict[str, str]) -> Optional[str]:
     return "STAGE5_NOT_DONE_OR_OUTPUT_MISSING"
 
 
+def load_exclusions(path: Optional[Path]) -> Dict[str, str]:
+    """
+    movie_id -> reason from a CSV with columns movie_id,reason[,kept_movie_id,evidence]
+    ('#' lines ignored). Excluded movies stay in qc_dashboard.csv (column 'excluded') but are left
+    out of the complete/failed counts and of the concatenated cohort tables: e.g. the same pixels
+    saved in two slides under different series names, or a movie judged to have no mito signal.
+    """
+    if path is None or not path.exists():
+        return {}
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    return {r["movie_id"].strip(): (r.get("reason") or "excluded").strip()
+            for r in csv.DictReader(lines) if (r.get("movie_id") or "").strip()}
+
+
 def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None,
-                  persist: bool = True) -> Dict[str, object]:
+                  persist: bool = True, exclusions_path: Optional[Path] = None) -> Dict[str, object]:
     man = plan.Manifest(run_dir / "run_manifest.json")
     if not man.data["jobs"]:
         raise SystemExit(f"[ERROR] No executed jobs in {run_dir}/run_manifest.json")
@@ -274,6 +288,14 @@ def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None
     out_dir.mkdir(parents=True, exist_ok=True)
 
     rows = [build_dashboard_row(p, env, inv_by_rel, sacct) for p in collect_movies(man, raw_root)]
+    if exclusions_path is None and (run_dir / "movie_exclusions.csv").exists():
+        exclusions_path = run_dir / "movie_exclusions.csv"
+    excl = load_exclusions(exclusions_path)
+    unknown = sorted(set(excl) - {r["movie_id"] for r in rows})
+    if unknown:
+        print(f"[WARN] {len(unknown)} exclusion(s) match no movie of this run: {', '.join(unknown)}", file=sys.stderr)
+    for r in rows:
+        r["excluded"] = excl.get(r["movie_id"], "")
     with open(out_dir / "qc_dashboard.csv", "w", newline="", encoding="utf-8") as f:
         fields = list(rows[0].keys()) if rows else ["movie_id"]
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -282,6 +304,8 @@ def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None
 
     failures = []
     for r in rows:
+        if r["excluded"]:
+            continue
         reason = failure_reason(r)
         if reason:
             failures.append({"movie_id": r["movie_id"], "cohort": r["cohort"], "reason": reason,
@@ -292,7 +316,8 @@ def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None
         writer.writeheader()
         writer.writerows(failures)
 
-    complete = [r for r in rows if failure_reason(r) is None]
+    complete = [r for r in rows if not r["excluded"] and failure_reason(r) is None]
+    excluded = [r for r in rows if r["excluded"]]
     counts = concat_tables([{"movie_id": r["movie_id"], "cohort": r["cohort"], "protocol": r["protocol"],
                              "mito_label": r["mito_label"], "final_dir": r["final_dir"]} for r in complete], out_dir)
 
@@ -310,6 +335,9 @@ def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None
         "movies_total": len(rows),
         "movies_complete": len(complete),
         "movies_failed": len(failures),
+        "movies_excluded": len(excluded),
+        "exclusions_file": str(exclusions_path) if excl else "",
+        "excluded": {r["movie_id"]: r["excluded"] for r in excluded},
         "failure_reasons": tally("reason", failures) if failures else {},
         "complete_by_cohort": tally("cohort", complete),
         "complete_by_protocol": tally("protocol", complete),
@@ -341,13 +369,15 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, default=None, help="default: <run-dir>/results")
     parser.add_argument("--sacct-file", type=Path, default=None, help="use saved sacct output instead of calling sacct")
     parser.add_argument("--no-persist", action="store_true", help="do not copy results to $MITO_OUTPUT_ROOT/_runs/")
+    parser.add_argument("--exclusions", type=Path, default=None,
+                        help="CSV movie_id,reason[,kept_movie_id,evidence] (default: <run-dir>/movie_exclusions.csv if present)")
     args = parser.parse_args()
     run_dir = args.run_dir.resolve()
     out_dir = (args.out_dir or run_dir / "results").resolve()
     sacct_text = args.sacct_file.read_text() if args.sacct_file else None
-    s = run_aggregate(run_dir, out_dir, sacct_text, persist=not args.no_persist)
-    print(f"Aggregated {s['movies_total']} movie(s): {s['movies_complete']} complete, {s['movies_failed']} failed "
-          f"-> {out_dir}")
+    s = run_aggregate(run_dir, out_dir, sacct_text, persist=not args.no_persist, exclusions_path=args.exclusions)
+    print(f"Aggregated {s['movies_total']} movie(s): {s['movies_complete']} complete, {s['movies_failed']} failed, "
+          f"{s['movies_excluded']} excluded -> {out_dir}")
     for reason, n in (s.get("failure_reasons") or {}).items():
         print(f"  {n:4d} x {reason}")
     if s.get("persisted_to"):

@@ -15,12 +15,14 @@
 #   --stages LIST          Comma list of stages to run (default: 3,4,5 or $MITO_STAGES).
 #                          '--stages 3' = ilastik-training pilot: runs Stage 3 only and KEEPS
 #                          <movie>_mito_norm.tif in the scratch work dir.
-#   --keep-intermediates   Never delete the large scratch intermediates.
+#   --keep-intermediates   Never delete the large scratch intermediates. Otherwise, after Stage 5
+#                          completes, the ones not listed in hpc_run.keep_intermediates_after_complete
+#                          (default: mito_norm, probabilities kept; cell_reg deleted) are removed.
 #   --force                Ignore the stage-done markers and re-run every requested stage.
 #
 # Stage-done markers (resumable, idempotent runs):
 #   After a stage succeeds, <work_dir>/<movie>_stage<N>.done is written. Its first line is a hash of
-#   the stage's config sections, the stage scripts' contents, the git HEAD, the input movie
+#   the stage's config sections, the stage scripts' contents, the input movie
 #   (path/size/mtime) and, for Stage 4, the ilastik project (see plan_full_run.compute_stage_hashes).
 #   A requested stage is SKIPPED when its marker holds the current hash; any change re-runs that stage
 #   and every later one (the hashes are chained). Markers are written only on success (exit 0).
@@ -265,13 +267,33 @@ fi
 # Delete bulky intermediates only after Stage 5 is complete for the current config (run here or
 # already marked done) - never on failure and never for Stage-3-only runs, so Stage 3 outputs
 # survive for ilastik training. Stage markers stay, so a re-run of a finished movie is a no-op.
+# hpc_run.keep_intermediates_after_complete (config) lists the ones kept anyway: mito_norm,
+# probabilities, cell_reg. qc_pipeline_outputs.py needs mito_norm + probabilities for its Stage 3-4
+# checks, and mito_norm is the ilastik training input. --keep-intermediates keeps everything.
+# A config WITHOUT the key gets plan_full_run.DEFAULT_HPC_RUN's list (mito_norm, probabilities);
+# an explicit [] keeps none. If the config cannot be read, fall back to that default too (fail safe).
+KEEP_AFTER_COMPLETE="$(python3 - "${SCRIPT_DIR}" "${CONFIG_PATH}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from plan_full_run import load_hpc_run
+keep = load_hpc_run(sys.argv[2]).get("keep_intermediates_after_complete")
+print(" ".join(str(k) for k in (keep or [])))
+PY
+)" || KEEP_AFTER_COMPLETE="mito_norm probabilities"
 PIPELINE_COMPLETE=0
 cleanup_scratch() {
     rm -rf "${TASK_TMPDIR}"
     if [[ "${PIPELINE_COMPLETE}" -eq 1 ]] && [[ "${KEEP_INTERMEDIATES}" -eq 0 ]]; then
-        rm -f "${WORK_DIR}/${MOVIE_ID}_Probabilities.tif" \
-              "${WORK_DIR}/${MOVIE_ID}_mito_norm.tif" \
-              "${WORK_DIR}/${MOVIE_ID}_cell_RFP_reg.tif"
+        local key f
+        for key in probabilities mito_norm cell_reg; do
+            [[ " ${KEEP_AFTER_COMPLETE} " == *" ${key} "* ]] && continue
+            case "${key}" in
+                probabilities) f="${WORK_DIR}/${MOVIE_ID}_Probabilities.tif" ;;
+                mito_norm)     f="${WORK_DIR}/${MOVIE_ID}_mito_norm.tif" ;;
+                cell_reg)      f="${WORK_DIR}/${MOVIE_ID}_cell_RFP_reg.tif" ;;
+            esac
+            rm -f "${f}"
+        done
     fi
 }
 trap cleanup_scratch EXIT

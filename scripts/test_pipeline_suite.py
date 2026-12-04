@@ -1647,7 +1647,20 @@ class TestFullRunOrchestration(unittest.TestCase):
         r = run(1)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(stages_run(), ["4", "5A", "5B"])               # Stage 3 still valid
-        self.assertFalse((work / "movie1_mito_norm.tif").exists())     # complete -> intermediates cleaned
+        # complete -> intermediates cleaned, except hpc_run.keep_intermediates_after_complete
+        # (shipped default: mito_norm + probabilities kept for QC / ilastik training)
+        self.assertTrue((work / "movie1_mito_norm.tif").exists())
+        self.assertTrue((work / "movie1_Probabilities.tif").exists())
+        self.assertFalse((work / "movie1_cell_RFP_reg.tif").exists())
+        cfg_now = (repo / "pipeline_config.yaml").read_text(encoding="utf-8")
+        self.assertIn("keep_intermediates_after_complete: [mito_norm, probabilities]", cfg_now)
+        (repo / "pipeline_config.yaml").write_text(cfg_now.replace(
+            "keep_intermediates_after_complete: [mito_norm, probabilities]",
+            "keep_intermediates_after_complete: []"), encoding="utf-8")
+        r = run(1)                                                       # hpc_run is not hashed: no-op ...
+        self.assertEqual((r.returncode, stages_run()), (0, []))
+        self.assertFalse((work / "movie1_mito_norm.tif").exists())      # ... but [] cleans everything
+        self.assertFalse((work / "movie1_Probabilities.tif").exists())
         r = run(1)
         self.assertEqual((r.returncode, stages_run()), (0, []))          # still a no-op after cleanup
         r = run(1, "--force", "--stages", "3")
@@ -1711,7 +1724,7 @@ class TestFullRunOrchestration(unittest.TestCase):
     @unittest.skipIf(sys.platform.startswith("win"), "submit_full_run.bash requires bash")
     def test_09g_submit_dry_run_prints_dependency_chain_and_throttles(self):
         """Dry run of every phase prints afterany (merge, Stage 3 after canary, aggregate), afterok (extract),
-        aftercorr + kill-on-invalid-dep (Stages 4-5), the 20% / I/O throttles, hima GPU-node exclusion and
+        afterany on the whole Stage 3 array without kill-on-invalid-dep (Stages 4-5), the 20% / I/O throttles, hima GPU-node exclusion and
         chunking - and never calls sbatch (a fake sbatch on PATH fails the test if it is called)."""
         fakebin = self.tmp / "bin"
         fakebin.mkdir()
@@ -1802,8 +1815,11 @@ class TestFullRunOrchestration(unittest.TestCase):
 
         out = submit("stage45", "--allow-fallback")
         for cls in ("S_c1", "S_c2", "M_c1", "L_c1"):
-            self.assertIn(f"--dependency=aftercorr:DRY_{pre}_stage3_{cls}", out)
-        self.assertIn("--kill-on-invalid-dep=yes", out)
+            self.assertIn(f"--dependency=afterany:DRY_{pre}_stage3_{cls}", out)
+        # aftercorr + --kill-on-invalid-dep cancelled throttled tasks whose Stage 3 record had aged
+        # out of slurmctld (mito_run1_2026-12-02); the wrapper's own Stage 3 check guards instead.
+        self.assertNotIn("aftercorr", out)
+        self.assertNotIn("--kill-on-invalid-dep", out)
         self.assertIn("--cpus-per-task=4", out)
         self.assertIn("ArrayTaskThrottle=", out)        # Stage 3 still holds the cap -> raise later
         self.assertIn("MITO_ALLOW_ILASTIK_FALLBACK=1", out)

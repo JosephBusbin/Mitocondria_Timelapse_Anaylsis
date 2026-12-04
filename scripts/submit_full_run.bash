@@ -17,7 +17,7 @@
 #   extract    B : OME-TIFF extraction, one task per qualifying .sld (2 cores, %20, afterok merge)
 #   canary     C : Stage 3 on ~10 movies spanning the size classes (measures memory/time)
 #   stage3     D : Stage 3 for all movies, one array per size class (model refit from the canary)
-#   stage45    F : Stages 4-5, aftercorr on the matching Stage 3 array (needs the retrained .ilp)
+#   stage45    F : Stages 4-5, afterany on the matching Stage 3 array (needs the retrained .ilp)
 #   aggregate  G : cohort tables + QC dashboard + failure list (afterany on Stages 4-5)
 #   retry      H : resubmit FAILED / OUT_OF_MEMORY / TIMEOUT tasks with memory/time x1.5 (max 2)
 #   status       : one sacct summary of every job in the run (reads the executed manifest)

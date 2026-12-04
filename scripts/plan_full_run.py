@@ -15,7 +15,7 @@ What it owns
     canary's sacct MaxRSS / Elapsed.
   * Throttles: 20% of a partition's cores (queried live with sinfo; config fallbacks), I/O throttles
     for scan/extract, lists chunked at <= 1000 tasks per array.
-  * Dependencies: merge afterany:scan, extract afterok:merge, stage45 aftercorr:stage3 (same list,
+  * Dependencies: merge afterany:scan, extract afterok:merge, stage45 afterany:stage3 array (same list,
     same index), aggregate afterany:stage45. Dependencies on jobs that already left the queue are
     dropped (Slurm rejects unknown job ids).
   * Stage-done hashes for run_pipeline_slurm.bash (.done markers), the run manifest, retries,
@@ -183,6 +183,7 @@ DEFAULT_HPC_RUN: Dict[str, Any] = {
     "run_root": "",
     "log_root": "",
     "job_name_prefix": "mito",
+    "keep_intermediates_after_complete": ["mito_norm", "probabilities"],
     "collector": {"min_z": 15, "min_t": 10, "min_c": 2, "short_min_t": 0, "compression": "LZW",
                   "extract_labels": ["MITO"], "files_per_scan_shard": 5},
     "scan": {"cpus": 1, "mem_gb": 4, "time": "00:30:00"},
@@ -1239,8 +1240,15 @@ def ilp_path_from_config(ctx: Ctx) -> Path:
 def plan_stage45(ctx: Ctx, prog: Program, allow_fallback: bool) -> None:
     """
     Phase F: Stages 4-5 per movie, one array per Stage 3 array (same list => same index), with
-    aftercorr so task i starts as soon as Stage 3 task i succeeded; --kill-on-invalid-dep cancels
-    the tasks whose Stage 3 failed (e.g. QC exit 3) instead of leaving them pending forever.
+    afterany on the WHOLE matching Stage 3 array.
+
+    Not aftercorr + --kill-on-invalid-dep: throttled (%N) Stage 4-5 tasks are still pending when
+    their Stage 3 task's record ages out of slurmctld (MinJobAge, ~5 min); the per-task dependency
+    then turns invalid and Slurm cancels the task (mito_run1_2026-12-02: 14 tasks lost). afterany on
+    the array is resolved once, while the array record still exists. Correctness does not rely on
+    Slurm: run_pipeline_slurm.bash --stages 4,5 exits 3 when Stage 3 failed QC (never retried) and
+    exits 1 when Stage 3 never completed (e.g. timeout); 'retry stage45' then resubmits it after
+    the Stage 3 retry.
     """
     s3 = ctx.man.jobs("stage3")
     if not s3:
@@ -1276,7 +1284,7 @@ def plan_stage45(ctx: Ctx, prog: Program, allow_fallback: bool) -> None:
         prog.note(f"partition {p}: {info['cores']} cores ({info['source']}), cap {cap_cores} cores"
                   + (f" minus {busy} held by Stage 3 arrays still queued/running" if busy else "")
                   + f" -> {cap} concurrent {cpus}-core task(s)")
-    prog.note(f"Phase F  Stages 4-5: {len(s3)} array(s), aftercorr on the matching Stage 3 array")
+    prog.note(f"Phase F  Stages 4-5: {len(s3)} array(s), afterany on the matching Stage 3 array")
     for s3name, job in sorted(s3.items()):
         entries = read_list(Path(job["list"]))
         movies, _, _ = build_movies(entries, inventory, ctx.raw_root, model, ctx.hpc["size_classes"])
@@ -1289,9 +1297,7 @@ def plan_stage45(ctx: Ctx, prog: Program, allow_fallback: bool) -> None:
                   f"{cpus} cpu, {mem_req} GB, {fmt_time(time_req)}, %{thr}")
         args = ctx.common_args(name, job["partition"], cpus, mem_req, time_req, exclude=job.get("exclude", []),
                                array=f"1-{job['n_tasks']}%{thr}")
-        dep = dependency_arg("aftercorr", [job["job_id"]] if job.get("job_id") else [], prog)
-        if dep:
-            dep.append("--kill-on-invalid-dep=yes")
+        dep = dependency_arg("afterany", [job["job_id"]] if job.get("job_id") else [], prog)
         if allow_fallback:
             args[-1] += ",MITO_ALLOW_ILASTIK_FALLBACK=1"
         task = [str(ctx.repo / "scripts" / "run_pipeline_slurm.bash"), str(ctx.config), job["list"], "--stages", "4,5"]

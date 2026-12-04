@@ -206,6 +206,12 @@ hpc_run:
   run_root: ""                    # "" = $MITO_SCRATCH_ROOT/../mito_runs (= /sciclone/scr30/$USER/mito_runs)
   log_root: ""                    # "" = /sciclone/scr30/$USER/mito_logs
   job_name_prefix: "mito"
+  # Scratch intermediates KEPT after a movie completes Stage 5 (the rest are deleted). Values:
+  # mito_norm (Stage 3 output; ilastik training input), probabilities (Stage 4A ilastik map),
+  # cell_reg (registered cell channel). qc_pipeline_outputs.py needs mito_norm + probabilities for
+  # its Stage 3-4 checks. Lives in $MITO_SCRATCH_ROOT (scr30). Size ~ cropped movie (uint16) +
+  # 2x that (float32). [] = previous behaviour. Not part of any stage hash. (2026-12-04)
+  keep_intermediates_after_complete: [mito_norm, probabilities]
 
   collector:                      # must be identical for scan and extract
     min_z: 15
