@@ -786,3 +786,208 @@ This file serves as persistent local memory for AI agents operating in this repo
     4. Decide the pipeline storage root under jeblab plus `umask 007` for jobs.
     5. Canary on real movies.
     6. Ask the PI about REVIEW decisions and the scr10 purge policy.
+
+## 2026-12-01 — Archive scan, channel identity, canary prep, Snakemake fork (Claude Opus 5.5, Claude Code session c452e753)
+- **User request**: get familiar with the transferred MITO archive; canary on a limited set (~12); a multi-cell option ("measure first, build if needed"); a Snakemake fork via a subagent (separate branch and environment); foresee errors before the main run. Plan approved; the user committed `beb1932` first.
+- **Collector: channel identity** (`collect_4d_sld_timelapses.py`):
+  - Real SlideBook OME probe (2 files): channels are named by laser line (`"488"`, `"561"`, `"488 dual"`, `"bf con fast"`, `"Open"`), with no emission/excitation attributes.
+  - New inventory columns: `channel_names`, `channel_emission_nm`, `channel_excitation_nm`, `channel_colors`, `channel_roles_guess` (1-indexed `mito=I;cell=J`), `channel_assignment_confidence` (agree / assumed_green / conflict / unknown / single_channel).
+  - OME wavelengths default to nm.
+  - Extraction writes `<movie>.channels.json` beside each OME-TIFF.
+  - Test 01q.
+- **Stage 3** (`preprocess_4d_stack.py`):
+  - `resolve_channel_mapping` (override CSV > sidecar when `metadata_defaults.channel_assignment: auto` > fixed `channel_mito`/`channel_cell`), recorded in provenance `channel_mapping`.
+  - Cell-field measurement in provenance `cell_field`: `n_cell_components` (≥ 300 µm³ and ≥ 10% of the largest), volumes, kept fraction. No behaviour change; a `[MULTI-CELL]` warning goes to stderr.
+  - `auto_crop_3d.min_cell_component_um3` / `min_cell_component_frac` are optional keys.
+  - Test 03d.
+- **Planner / orchestrator**:
+  - The Stage-3 `.done` hash includes the sidecar and override CSV.
+  - `extract` forwards the scan's `--plasmid-csv` / `--mito-overrides` from the manifest, so sidecars know red-mito constructs.
+  - The `09d` hash test was extended.
+- **Config**: `metadata_defaults.channel_assignment: auto`, `channel_override_csv: ""`.
+- **Tests**: 47/47 (3 skips: live-data/GPU), bora srun job 730106.
+- **Archive scan**:
+  - Command: `bash scripts/submit_full_run.bash scan --run-id archive_mito_2026-12-01 --source-dir /sciclone/scr10/jeblab/bestman_lab_data/archive --plasmid-csv /sciclone/data10/jbusbin/bestman_lab_data/Plasmid_Primer_List_Bestman_Lab.csv --execute`.
+  - Jobs: 730059 (45 shards, ≤ 1m45 each), merge 730060.
+  - Paths with spaces/parentheses worked (223/223 resolved).
+- **What the MITO archive really is** (`scripts/inventory_overview.py`, new, read-only; outputs in `/sciclone/scr30/jbusbin/mito_runs/archive_mito_2026-12-01/overview/`):
+  - 216 readable files; 2,179 series (excluding max-projections); 1,577 unique (many copies across "compiled", "JEB on BigBackup", "Cells arranged in SLD folders").
+  - Unique series by class:
+    - **3D static z-stacks (T=1): 1,405** (~680 GB unique; longitudinal d1–d7 snapshots per tadpole/side);
+    - **4D single-channel (mito only): 66** (235 GB);
+    - **4D two-channel (what Stages 3–5 process): 13** (34 GB);
+    - 4D short T (2–9): 16;
+    - 2D time-lapse: 14.
+  - 4D dt ranges 4.6–300 s (median 18.8 s); dz 0.38–2 µm; dx 0.18–0.29 µm.
+  - Health: 12 OK_4D, 204 OK_NON_4D, 5 EMPTY_SLIDE_HEADER_ONLY, 2 SLIDEBOOK_IMAGE_RECORDS_ERR.
+  - **Channel order varies**: 7/13 two-channel 4D movies are `561|488`, so the global `channel_mito: 1` would have swapped them. The new mapping handles this (confidence `agree` for all 13).
+  - **Channel 2 is not always a cytosolic fill**:
+    - JEB008 (p2a-tagRFPt): cytosolic, fine;
+    - P117 = sox2bd gal4 UAS **nls**TurboRFP (nuclear?);
+    - 73297 = mCherry-**golgi**;
+    - p58220 = CEPIA4mt (mito Ca²⁺ sensor) test.
+    - The Stage 3 cell mask from a golgi/nuclear channel would be wrong → candidate `cell_mask_source: mito` option (also unlocks the 66 single-channel 4D movies). **Needs the user's decision.**
+- **Extraction** of the 12 files with qualifying series (16 series, 39 GB → `/sciclone/data10/jbusbin/mito_pipeline/raw_ometiff/`): jobs 730109 + merge 730121.
+- **Canary list** (deduplicated, 13 movies): `/sciclone/scr30/jbusbin/mito_runs/archive_mito_2026-12-01/canary_movies_dedup.txt`.
+- **Snakemake fork**: background subagent in a git worktree, branch `feat/snakemake` (from `beb1932`); env `$MITO_TOOLS_DIR/envs/snakemake_env`; validation = dry run + tiny S39 run compared with the existing pipeline.
+- **Scratch probe**: OME-XML of 2 files in `/sciclone/scr30/jbusbin/omexml_probe/` (an srun cwd mishap first wrote them into the repo; moved, repo clean).
+- **Later 2026-12-01: canary results**:
+  - Run `archive_mito_2026-12-01`; deduplicated list `canary_movies_dedup.txt` (13 movies); run-local config `pipeline_config_canary13.yaml` (only `canary_size: 13`).
+  - **Extraction**: job 730109 (12 files, 3.8–17.5 min each) + merge 730121. All 16 series have `.channels.json` sidecars, confidence `agree`.
+  - **Stage 3 canary**: jobs 730144/730145, 1.5–4.2 min per movie.
+    - 7 PASS, 5 QC_WARNING (drift 21–23 µm at dt 120–300 s), 1 FAIL_NO_SIGNAL (`02apr2025_73297-54282-t1d1__S12`, contrast 0.75σ).
+    - Channel mapping from the sidecar for all 13 (`561|488` movies → mito = C2).
+    - `n_cell_components`: cytosolic fills (JEB008, P117) 1–2 pieces, kept 0.82–1.0; golgi (73297) and CEPIA (p58220) channels 4–8 pieces, kept 0.25–0.46. Conclusion: no `cell_selection: all` option; build the mito-derived mask instead.
+  - **Stage 3 re-run (skip) + Stage 4–5 chain**: 730157/730158 (`.done` skips in 2–4 s); refit memory ×0.987, time ×1.536.
+  - **Stages 4–5**: jobs 730159 (M) / 730160 (S), v3 `.ilp`, watershed + temporal seeding.
+    - v3 foreground 0.2–4.4% of the cell in every cohort (no exit 5).
+    - 27–185 objects/frame; 30–665 tracks.
+    - Failures: Feb18 P117 TIMEOUT 34 min (Stage 4B); jeb08-21 d2 TIMEOUT (Stage 4 used most of the 34 min; 5B alone < 7 min); Nov23 P117 OOM in ilastik at 13 GB.
+  - **Retry 1**: jobs 730184/730185.
+    - jeb d2 OK (1.6 min, resumed at Stage 5); Nov23 OK (16 min, 17.7 GB).
+    - Feb18 TIMEOUT again at 51 min.
+- **Planner fix**: dry runs now overlay the executed manifest (`overlay_executed_manifest`), so `retry`, `stage45` and the refit can be previewed. Before, a `retry` dry run said "No 'stage45' jobs".
+- **Stage 4B performance fix**:
+  - Profiled Feb18 P117 on 3 frames: 587 s, of which 564 s was full-frame `h_maxima` inside per-component strict re-seeding (72 calls × 7.4 s, frame 70×219×984).
+  - `watershed_split_3d_temporal` now re-seeds on the component bounding box padded by 1 zero voxel (equivalent by construction).
+  - Label-equality check vs the saved "before" labels is queued (srun 731475; bora full).
+- **REVIEW transfer**: the user started Globus (`--label mito_bulk_REVIEW_jeblab`, same options as MITO).
+- **Record keeping**:
+  - The user uploaded the whole lab-PC results folder to `/sciclone/scr10/jeblab/bestman_lab_data/manifests/lab_pc_filter_results_2026-12-01/` (11 files, 8.3 MB, incl. the plasmid CSV).
+  - Counts verified: MITO 223, REVIEW 322, PILOT 8, `globus_batch` 558, `duplicates` 277 lines; classification 29,969 rows = 18,741 / 4,739 / 4,445 / 2,044.
+  - Fixed with `chmod -R g+rX`, `chgrp jeblab` and setgid on dirs.
+  - Added `manifests/review_decisions.csv` (`pattern,label,note` template; parses as zero overrides) for the user's hand-sorting, to be passed as `--mito-overrides`.
+- **New options (user approved 2026-12-01; defaults unchanged)**:
+  - `stage3_preprocessing.cell_mask`: `source: cell_channel | mito | auto`; `auto_min_components: 3`; `auto_max_kept_fraction: 0.6`; `mito_smooth_sigma_um: 1.0`; `mito_closing_um: 1.5`.
+    - The mito envelope comes from the time-averaged mito channel (isotropic blur + closing).
+    - C=1 movies are supported under `auto`/`mito`: drift is registered on mito, Z-attenuation is skipped (it needs a cytosolic fill), and no `cell_RFP_reg.tif` is written.
+    - An optional override-CSV column `cell_mask_source`; an empty `channel_cell` is allowed.
+    - Provenance `cell_mask`.
+  - **Short tier**:
+    - `hpc_run.collector.short_min_t` (0 = off), passed to the collector as `--short-min-t`.
+    - Inventory `analysis_tier` (`full` / `short`); short requires dt > 0, which excludes montage series.
+    - Stage 3 provenance `analysis_tier`.
+    - Aggregate dashboard columns: `analysis_tier`, `cell_mask_source`, `channel_*`, `n_cell_components`; summary `complete_by_tier` / `complete_by_cell_mask_source`.
+  - Tests 03e (mito mask, C=1, auto on golgi-like vs cytosolic channel 2) and 01r (short tier) were added. The suite run is queued.
+- **Snakemake fork**:
+  - Subagent done: branch `feat/snakemake` @ `86dee90` (worktree `.claude/worktrees/agent-a6e620f942ba839e2`).
+  - Its base is `1b9bcfd` (the worktree was created from main), not `beb1932`; it only adds `workflow/` files plus appends to README/PROMPT_LOG, so rebase it before merging.
+  - S39 run byte-identical to `run_pipeline_slurm.bash` (labels, 109/88/21 spots/edges/tracks, events 0/1, all 10 output sha256).
+  - Env: snakemake 9.27.2 + slurm plugin 2.8.0 (`$MITO_TOOLS_DIR/envs/snakemake_env`).
+  - Not replicated: canary refit, overflow.
+  - Stage 4 memory: 9 GB OOM, 13.2 GB peak.
+  - Test scratch `/sciclone/scr30/jbusbin/mito_snakemake_test/` awaits the user's OK to delete.
+- **2026-12-02 — lab-PC checks and cleanup**:
+  - **REVIEW Globus**: task `8a775839-edad-11f1-a18d-0affc602d875` SUCCEEDED; 322 files, 1,734,256,537,118 bytes, 0 faults; completed 2026-12-02T07:33Z.
+  - **Archive** now holds 545 files (223 MITO + 322 REVIEW), 3.0 TB. Every file and dir is group `jeblab` and group-readable (audit: 0 exceptions), so no chmod is needed.
+  - **The two SLIDEBOOK_IMAGE_RECORDS_ERR files** have identical byte sizes on F: and SciClone (11,622,546,808 / 8,024,936,871), so they were already damaged at the source; the transfer was not at fault. `18dec2021_jeb08-21_jr19 (2).sld` is a readable copy of the first.
+  - **The 5 EMPTY_SLIDE_HEADER_ONLY files** exist on F: only as header-only copies (163–198 KB). No image data exists anywhere.
+  - **Deleted (user-approved)** under `/sciclone/scr30/jbusbin/`:
+    - `mito_snakemake_test/` (11 MB), `prof4b/`, `omexml_probe/`;
+    - `canary_prov*.txt`, `suite.log`, `mitomask_cal/cal.log`.
+  - **Kept**: `mitomask_cal/calibrate.py`. The calibration srun 731534 was killed at session end (15:28) and is being rerun.
+  - **Asked the user** for experiment records (tadpole/day/dose/condition sheets) for grouping.
+- **2026-12-02 (evening) — lab-PC records parsed + first MITO run launched** (Claude Opus 5.5, session c452e753):
+  - **User asked**: "see what you make of" the F: log/txt records, and launch the first run of confirmed MITO images (via a second agent) while the REVIEW sort continues.
+  - **Run**: a background general-purpose agent operates `mito_run1_2026-12-02` (run config `/sciclone/scr30/jbusbin/mito_runs/mito_run1_2026-12-02/pipeline_config_mito_run1.yaml`: `cell_mask.source: auto`, `min_c: 1`, `short_min_t: 4`). The scan array 741661 (109 shards) and merge 741662 were running at the time of writing. The agent must not edit scripts or config, and reports back.
+  - **Records**:
+    - `chmod -R g+rX` and setgid applied to `manifests/lab_records_2026-12-02`.
+    - Diffed against the robocopy log: 3,674 copied by robocopy, 3,572 uploaded, **102 missing**. All are under `JEB on BigBackup/FengKettelbergerBestman2023 FILES` and failed because of the Windows 260-char path limit during scp. They are 2023 vector-analysis CSV/logs and old xlsx, so low value.
+  - **New script** `scripts/index_lab_records.py` (stdlib, read-only): classifies records, parses SlideBook TIFF-export logs, matches them to inventory series by name, flags dt/px/z-step/ZCT disagreements, and links records to the nearest archive folder containing `.sld` files (the archive root is excluded).
+    - Invocation: `python3 scripts/index_lab_records.py --records-dir …/manifests/lab_records_2026-12-02 --archive-dir …/archive --inventory /sciclone/scr30/jbusbin/mito_runs/archive_mito_2026-12-01/scan/merged/sld_4d_inventory.csv --out-dir …/manifests/lab_records_index_2026-12-02` (run on dev, 15 s).
+    - Outputs: `lab_records_index.csv`, `slidebook_export_logs.csv`, `lab_notes.csv`, `lab_records_summary.json`, `missing_from_upload.tsv` and `FINDINGS.md`.
+  - **Findings**:
+    - 2,471 export logs; 1,054 match inventory series.
+    - The dt in export logs equals the .sld dt to 4 significant figures, so the image metadata is reliable and needs no corrections.
+    - **The 2019-Nov23 P117 cohort has a calibration conflict**: identical series at 0.2895 µm/px in the per-day slides and 0.1838 in the compiled `_d1-3` slides. These are static stacks, so out of the current scope, but the conflict must be resolved before any 2019 static analysis.
+    - The plasmid code key A–O (`2021Fall/coded File names.txt`) decodes 2021 PGC1α conditions.
+    - The P117 channel note confirms mito = 488 = ch1.
+    - QC-exclusion notes: 2018 TubeB scrapped; 2021 BB groupC 3a/3b.
+    - `2022AugustKey.xlsx` is password-encrypted and was not opened.
+  - **Next**:
+    - rerun the indexer with the mito_run1 merged inventory (MITO+REVIEW) as a second `--inventory`;
+    - optional re-upload of the 102 files: robocopy to a short path (`C:\lr\FKB`), then scp;
+    - ask the lab which objective was used for 2019-Nov23;
+    - relay the mito_run1 report.
+- **2026-12-03 — check-in** (Claude Opus 5.5, session c452e753):
+  - **User decisions**:
+    - The log/metadata agreement is to be kept as a reference check for future pipeline users.
+    - Data outside this project (2019 static-stack calibration conflict, 2023 vector-analysis files) is set aside. The 102 uncollected files will not be re-uploaded; this is noted.
+    - `FINDINGS.md` was updated with a "Reference check" section and a "NOT all log files were collected" note.
+  - **mito_run1 so far** (from `submit_full_run.bash status`):
+    - scan 109/109; extract 59 ok + 1 TIMEOUT; canary 9 ok + 1 TIMEOUT;
+    - Stage 3: 85 ok + 1 QC exit 3;
+    - Stages 4–5: 71 ok, 14 CANCELLED (M class), 1 OOM (S class).
+    - The run agent was asked to explain the cancellations, run retry (≤ 2 rounds), aggregate/QC and report.
+  - **Snakemake first multi-movie run**: per the user, a subagent is running the feat/snakemake front-end on mito_run1's 10 canary movies.
+    - Isolated storage root: `/sciclone/scr30/jbusbin/mito_snakemake_run1/`.
+    - Production scripts are synced into the worktree uncommitted; there is no rebase and no commit.
+    - It will compare its results per movie with mito_run1.
+  - **Pending**: if mito_run1 looks good, send the user a subset sample for ilastik training (v4).
+- **2026-12-03 (cont.) — mito_run1 results, Snakemake comparison, ilastik v4 sample** (Claude Opus 5.5, session c452e753):
+  - **mito_run1 final**: 86 movies; 85 complete through Stage 5; 1 QC stop (FAIL_NO_SIGNAL, 2.06 σ, `2021_feb25_MF12_UASmlsEGFP_47_D2__S06`). The Stage 4–5 retry `_r1` cleared all 14 cancelled jobs and the OOM. Aggregate: `<run>/results/{qc_dashboard.csv,summary.json}`; git_sha beb1932 (working tree uncommitted).
+    - Tiers: full 79, short 7.
+    - Cell mask: mito 80, cell_channel 6.
+    - Channel mapping: single_channel 71, sidecar_auto 15; channel_mito=2 for 9 movies.
+    - Objects/frame: median 68 (8–1112). Tracks: median 89. Stage 3 QC: PASS 57, WARNING 28.
+    - Foreground of the cell: 0.13–8.5 %.
+    - **v3 failure modes**:
+      - over-calls noise on low-contrast movies (5.3 σ → 1112 obj/frame; 8.3 σ → 1046);
+      - under-calls on some high-contrast movies (397 σ → 8 obj/frame).
+    - **Dedup misses**: identical metrics for `Feb26th…D3_45_b__S02` vs `P117…T7LT_Feb26th_45_compiled`, and for `Feb26th…D4_45_b__S04` vs `D5_45__S03` (the same data saved in two slides under different series names). The dedup key needs a content signature (to do).
+  - **Snakemake comparison** (stdlib hash + spot-level diff; the subagent's label compare job 746687 is queued):
+    - 2/10 movies byte-identical. The other 8 differ in 0–1.2 % of spots' geometry plus a few split/merge flips (Mar9th D2: 17930 vs 17934 spots, 1173 vs 1175 tracks). Fission/fusion event counts are identical in all 10 movies.
+    - Likely floating-point nondeterminism (threads/CPU type), not driver logic. The subagent was asked to diagnose (nodes, CPU, threads, a repeat bash-driver run).
+  - **ilastik v4 training sample**:
+    - New script `scripts/make_ilastik_training_sample.py`. It re-runs Stage 3 into an isolated work root, never touching the run's markers, then cuts first/mid/last frames of `mito_norm` into ImageJ TZYX stacks and writes `training_manifest.csv` (reason, run metrics, v3 foreground, sha256).
+    - Selection (10 movies) in `/sciclone/data10/jbusbin/mito_pipeline/ilastik_training/v4_sample_2026-12-03/selection.csv`:
+      - 2 noise over-call; 1 dense/crowded; 2 under-call;
+      - 3 references (T=200 long movie, 2021summer, 2021SPRING);
+      - 1 channel-2 mito + cytosolic RFP (dt 120 s); 1 2025 TOMM20 cohort.
+    - Excluded: p58220 CEPIA test; duplicates.
+    - Job: `srun -A gzahn -p batch -c4 --mem=64G -t 04:00:00` (job 746694, nohup). Log `/sciclone/scr30/jbusbin/ilastik_v4_work/build.log`.
+
+## 2026-12-02 — mito_run1 (operator agent)
+- **Agent/session**: Claude Code operator subagent (Opus), dev.sciclone.wm.edu; 2026-12-02 18:20 → 2026-12-03 ~10:30 EST. No script/config edits, no commits.
+- **Request**: first full run over confirmed-MITO archive data; run id `mito_run1_2026-12-02`; run config `/sciclone/scr30/jbusbin/mito_runs/mito_run1_2026-12-02/pipeline_config_mito_run1.yaml` (repo config + `cell_mask.source: auto`, `collector.min_c: 1`, `short_min_t: 4`); v3 `.ilp`, no `--allow-fallback`.
+- **Commands** (all `bash scripts/submit_full_run.bash <phase> --run-id mito_run1_2026-12-02 --config <run config> ...`, dry run read first, then `--execute`):
+  - `scan --source-dir /sciclone/scr10/jeblab/bestman_lab_data/archive --plasmid-csv /sciclone/data10/jbusbin/bestman_lab_data/Plasmid_Primer_List_Bestman_Lab.csv --mito-overrides /sciclone/scr10/jeblab/bestman_lab_data/manifests/review_decisions.csv` → scan 741661 (109 shards, ≤2.2 min, 0.6 GB), merge 741662.
+  - `extract` → 741771 (60 files) + merge 741772. 59 OK, task 31 TIMEOUT at 1:41 (6 GB).
+  - Dedup (stdlib python, key = series_name,X,Y,Z,T,C,dt; keep lexicographically first sld_path; MITO only) → `<run>/movie_list_dedup.txt` (86), `<run>/dedup_map.csv`. Overview: `python3 scripts/inventory_overview.py <run>/scan/merged --out-dir <run>/overview`.
+  - `canary --movie-list <run>/movie_list_dedup.txt` → 741842 (S), 741843 (M), 741844 (L, hima).
+  - `stage3 --movie-list <run>/movie_list_dedup.txt` → 741866 (S), 741899 (M), 741900 (L). Refit: mem ×1.75, time ×4.0 (clamped; raw 4.54).
+  - `stage45` → 741952 (L), 741953 (M), 741954 (S).
+  - `retry --phase stage45` (round 1) → 746435 (M, 13 tasks), 746448 (S, 1 task). All COMPLETED.
+  - `aggregate` → 746684. Then `status`.
+  - QC: `scripts/qc_pipeline_outputs.py --stages 5` on 4 movies via srun 746688/next → `<run>/qc_reports/*.qc_stage5.txt` (Stage 3/4 QC impossible: `_mito_norm.tif` / `_Probabilities.tif` are not kept after Stage 5).
+- **Results**:
+  - Scan: 545 files audited (OK_4D 101, OK_NON_4D 412, EMPTY_SLIDE_HEADER_ONLY 27 [5 MITO / 22 REVIEW], SLIDEBOOK_IMAGE_RECORDS_ERR 4 [2/2], OTHER_ERR 1 REVIEW `2018summer_3i image files/TLspeed.sld`). 206 qualifying 4D series: MITO 118 (full C1 94 / C2 14 / C3 2; short C1 5 / C2 3), REVIEW 88 (full C1 71 / C2 9; short C1 6 / C2 1 / C3 1).
+  - Unique MITO after dedup: 86 (full C1 66 / C2 11 / C3 2; short C1 5 / C2 2). Extracted: 118 movies, 184.4 GB on disk (dedup set 145.5 GB).
+  - Aggregate: 86 movies, 85 complete (PASS 57, QC_WARNING 28), 1 FAIL_NO_SIGNAL (exit 3, `2021_feb25_MF12_UASmlsEGFP_47_D2__S06_..._T5_L_D2_-_1`, 2.06σ). No exit 5. Tables: `<run>/results/` and `/sciclone/data10/jbusbin/mito_pipeline/outputs/_runs/mito_run1_2026-12-02/`.
+  - Cell mask: cell_channel 6, mito 79 (71 single-channel, 9 auto-fallback for fragmented golgi/CEPIA channel 2).
+- **Issues**:
+  - 14 stage45_M tasks CANCELLED (Reason=Dependency) at 21:22, ~5 min after the last Stage 3 M task ended (21:17): the throttled (%14) pending aftercorr tasks lost their dependency when the finished Stage 3 array aged out of slurmctld (MinJobAge); `--kill-on-invalid-dep=yes` then killed them. Not operator action. Retry round 1 completed all 13 (the 14th was the exit-3 movie).
+  - Extract task 31 left a truncated `P117_uasRFP_mlsEGFP_T7LT_Feb26th_45_compiled__S29_...D6_45_T7_L_-_1.ome.tif` (669 MB of ~0.95 GB) in raw_ometiff. Not in the dedup list (the kept copy comes from `Feb26th_P117_mlsEGFP_uasRFP_D6_45.sld`). NOT retried: the collector skips existing files, so a retry would checksum the truncated file as good. Not deleted (user decision).
+  - Residual duplicates the key misses (different series names, identical outputs): `Feb26th..._D4_45_b__S04_..._d4TL` = `Feb26th..._D5_45__S03_..._d5TL?` and `Feb26th..._D3_45_b__S02_..._45yl` = `..._compiled__S16_..._45yl_-_1`.
+  - `02apr2025_73297-54282-t1d1__S12_..._t1l` passed QC (QC_WARNING, 32.8σ with mito mask) but yields 8 spots/2 tracks; 2026-12-01 it was FAIL_NO_SIGNAL (0.75σ). Treat as no-signal.
+- **Handoff / next steps**: user to decide on (1) the truncated S29 file (delete + re-extract with a longer limit, or leave unused); (2) excluding the 2 residual duplicates and the 02apr S12 movie from analysis; (3) whether to keep `_mito_norm.tif` for QC on future runs; (4) REVIEW sorting (88 qualifying REVIEW series, 69 unique) in `review_decisions.csv`.
+
+## 2026-12-03 — Snakemake front-end first multi-movie run (subagent)
+- **Agent**: Claude Opus 5.5 subagent (session c452e753), run for the main agent. **Request**: run the OPTIONAL Snakemake front-end (`feat/snakemake` @86dee90, worktree `.claude/worktrees/agent-a6e620f942ba839e2`) on mito_run1's 10 canary movies (union of `lists/canary_{S,M,L}_c1.txt`), Stages 3→5 + aggregate, with isolated storage; compare per movie with mito_run1. No commits, no rebase; mito_run1 untouched.
+- **Code sync (uncommitted, worktree only)**: copied all 25 regular files of main `scripts/` (no `__pycache__`) + `pipeline_config.yaml` over the worktree (`cp -p`); `diff -rq` = identical. sha256 list: `/sciclone/scr30/jbusbin/mito_snakemake_run1/` → see subagent report; e.g. run_pipeline_slurm.bash 5dcc9115…, run_hybrid_segmentation.py 517348c9…, preprocess_4d_stack.py 81d3732c…, plan_full_run.py 935a5cff…, pipeline_config.yaml 868b979f…. All main files predate mito_run1 (newest 12-02 18:26), so both drivers ran identical code; stage-done hashes (config+code+input+.ilp) match for all 10 movies.
+- **Storage root** `/sciclone/scr30/jbusbin/mito_snakemake_run1/`: `config/pipeline_config_mito_run1.yaml` (copy, sha 60872563… = original), `config/smk_config.yaml` (front-end overrides: run_id smk_canary10, run_root runs/, data_root data/, output_root outputs/, scratch_root work/, raw/models/tools READ-ONLY from data10, movie_list + inventory copies in inputs/, `mem_scale 1.75`, `time_scale 4.0` = mito_run1's canary refit), `smk_env.sh` (exports MITO_* then sources workflow/activate_snakemake.sh; caches/TMPDIR in cache/), `dryrun.bash`, `controller.bash`, `compare_runs.py`, `compare.bash`, `determinism/`. Raw OME-TIFFs/sidecars read in place (absolute paths), nothing copied or symlinked. `data/` stayed empty.
+- **Env**: snakemake 9.27.2 + slurm plugin 2.8.0 (`$MITO_TOOLS_DIR/envs/snakemake_env`), `module load slurm/bora`, stage jobs use mito4d_env via run_pipeline_slurm.bash.
+- **Commands**:
+  - Dry run: `srun -A gzahn -p batch -c1 --mem=4G -t 00:15:00 -J smk_dry bash dryrun.bash` (job 746484) → `snakemake --snakefile $WT/workflow/Snakefile --profile $WT/workflow/profiles/bora --configfile config/smk_config.yaml --jobs 10 -n -p`: 35 jobs (10 movie_entry, 10 stage3, 10 movie_done, table/status/manifest/aggregate/all); 0 paths into mito_runs/, mito_work, data10 outputs or mito_logs. L movie → hima, `--exclude=hi04,hi05,hi07`, 138 GB/164 min (as mito_run1).
+  - Real run: `sbatch -A gzahn -p batch -c1 --mem=2G -t 12:00:00 -J smk_ctrl -o controller_%j.log controller.bash` → controller **746485**, 09:15:54–10:11:48 (55.9 min), rc 0, 55/55 steps. `--jobs 10` cap.
+  - Jobs: stage3 746486–746495; stage4 746527, 746552–746555, 746568, 746601–746604; stage5 746530, 746569–746571, 746592, 746593, 746606–746608, 746680; aggregate 746681. 0 failures, 0 retries, 0 QC stops.
+  - Compare: `srun -c1 --mem=8G -t 00:40:00 bash compare.bash` (746695; a 24 GB attempt 746687 sat in Resources and was scancelled) → `compare/compare.json`, `compare/compare.log`.
+- **Results**: all 10 COMPLETE (Stage 3 OK, cell_mask source_used = mito for all 10 in both runs; QC PASS ×5 / QC_WARNING ×5 identical in both). Aggregate: 10 complete, 0 failed (`runs/smk_canary10/results/`, copy in `outputs/_runs/smk_canary10`).
+- **Comparison with mito_run1 (all 10 finished there too)**:
+  - Stage 3 byte-identical for all 10 (cell_mask.tif, drift_shifts.csv, arbor.swc, Stage 3 provenance).
+  - Byte-identical in every deliverable: 26mar2025 S09, 29Oct2020 S44_D3 S02.
+  - Other 8: labels differ in 1–42 foreground voxels total per movie (single voxels per frame, 1–30 frames); a flipped voxel occasionally changes a watershed split (up to ~6,200 voxels relabelled in one frame). Object counts differ by ≤1 in 3 movies (jul05 S06 573/572, jul05 S27 2594/2593, Mar9th S05 19869/19870); spots/edges/tracks differ by ≤4 (Mar9th 17934/17930 spots, 1175/1173 tracks); fission/fusion counts identical in all 10.
+- **Determinism test** (`determinism/det_test.bash`, srun 746696 -c4 25G, bo22 Xeon E5-2640 v4; `det_test2.bash` srun -c4 24G): Feb26th D2_45 S28, Stage 3 once, then Stage 4-5 ×4 from the same Stage 3 output (A,B at 25 GB → ilastik 15360 MB; C,D at 24 GB → 14745 MB = the Snakemake request). Probabilities.tif differs run to run (2–4 of 53 M voxels, |Δ| = 5.96e-8 = 1 float32 ULP at P≈0.5), independent of RAM (B and C byte-identical). Labels A=B=C=D=mito_run1; Snakemake run differs by 1 voxel (frame 23). Nodes: all bo nodes have the same features; L movie Stage 4 ran on hi06 in both drivers with identical RAM (90931 MB) and still differs. **Verdict: driver-equivalent up to nondeterminism** (ilastik is not bitwise reproducible at the P>0.5 threshold).
+- **Runtime/memory** (sacct; smk peak = step .0, bash = .batch): per-stage elapsed and peak RSS match within sampling noise. Sum of job elapsed: smk 213 min vs bash 234 min (bash includes ALR03's 15-min canary TIMEOUT). Stage 4 requests are per movie in smk (7–64 GB vs 25–148 GB class maxima) with no OOM at mem_scale 1.75. End-to-end: smk 56 min for all 10; bash had 3 M movies cancelled (Dependency) and finished only in retry 746435 the next morning.
+- **Issues found (no workflow/ edits made)**: (1) Slurm logs and a second `.snakemake/` go to the launch cwd (`<root>/logs/slurm`), not `<run_dir>/logs/slurm` as the README says; (2) `activate_snakemake.sh` prints "module load slurm/bora failed" on compute nodes (no Lmod `module` in batch shells), harmless because sbatch's env is inherited; (3) plugin jobs run work in step `.0`, so MaxRSS must be read there, not `.batch`; (4) run_manifest `git_sha` = 86dee90 although the tree had uncommitted synced code (dirty state not recorded; same weakness as the bash driver); (5) sacct under-reports peak RSS of the ~10 s Stage 5 jobs.
+- **Handoff**: worktree holds the uncommitted sync (11 modified + 14 untracked files in scripts/, pipeline_config.yaml). Fork looks merge-ready after rebasing onto main once the production code is committed; fix the README slurm-logdir statement first. Storage root (493 MB per du, with labels and Probabilities kept) can be deleted on the user's OK.

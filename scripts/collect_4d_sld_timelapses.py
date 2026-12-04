@@ -91,6 +91,16 @@ class SeriesMetadata:
     mito_fp: str = ""
     mito_color: str = ""
     red_mito_flag: bool = False
+    # Channel identity from OME <Channel> (SlideBook names channels by laser line, e.g. "488|561").
+    # channel_roles_guess is 1-indexed like pipeline_config metadata_defaults ("mito=2;cell=1").
+    channel_names: str = ""
+    channel_emission_nm: str = ""
+    channel_excitation_nm: str = ""
+    channel_colors: str = ""
+    channel_roles_guess: str = ""
+    channel_assignment_confidence: str = ""
+    # "full" (T >= min_t), "short" (short_min_t <= T < min_t with a real frame interval), "" otherwise
+    analysis_tier: str = ""
 
 
 @dataclass
@@ -360,6 +370,99 @@ def discover_slidebook_reader_jar(
     return None
 
 
+# --- Channel identity (which channel is mito, which is the cell fill) --------------------------------
+# Keyword -> display color for channel names / Fluor attributes. Numeric names are laser lines (nm).
+_CHANNEL_NAME_KEYWORDS = (
+    (("far red", "farred", "cy5", "alexa647", "a647", "irfp", "mirfp", "far_red"), "far_red"),
+    (("gfp", "fitc", "emerald", "venus", "yfp", "citrine", "green", "alexa488", "a488", "cy2", "wgfp"), "green"),
+    (("rfp", "mcherry", "cherry", "tdtomato", "tomato", "dsred", "mscarlet", "scarlet", "cy3", "tritc",
+      "texas", "txred", "mkate", "mruby", "red", "alexa568", "alexa594", "a568", "a594", "tagrfp"), "red"),
+    (("dapi", "hoechst", "bfp", "cfp", "blue", "cerulean", "turquoise", "405"), "blue"),
+)
+KNOWN_MITO_COLORS = ("green", "red", "blue", "far_red")
+
+
+def color_from_excitation_nm(nm: float) -> str:
+    """Maps an excitation / laser line to the display color of the fluorophore it excites."""
+    if nm < 460:
+        return "blue"
+    if nm < 525:
+        return "green"
+    if nm < 620:
+        return "red"
+    return "far_red"
+
+
+def color_from_emission_nm(nm: float) -> str:
+    """Maps an emission peak / filter center to a display color."""
+    if nm < 490:
+        return "blue"
+    if nm < 560:
+        return "green"
+    if nm < 640:
+        return "red"
+    return "far_red"
+
+
+def classify_channel_color(name: str, emission_nm: Optional[float], excitation_nm: Optional[float],
+                           fluor: str = "") -> str:
+    """
+    Display color of one OME channel. Priority: emission wavelength, excitation wavelength,
+    a laser-line number in the name ("488", "561 nm"), then fluorophore keywords in Fluor/Name.
+    Returns 'unknown' when nothing identifies it (e.g. SlideBook's "Open" brightfield channel).
+    """
+    if emission_nm and emission_nm > 0:
+        return color_from_emission_nm(emission_nm)
+    if excitation_nm and excitation_nm > 0:
+        return color_from_excitation_nm(excitation_nm)
+    m = re.search(r"(?<!\d)([3-7]\d\d)(?!\d)", name or "")
+    if m:
+        return color_from_excitation_nm(float(m.group(1)))
+    text = f"{fluor} {name}".lower()
+    for keywords, color in _CHANNEL_NAME_KEYWORDS:
+        if any(k in text for k in keywords):
+            return color
+    return "unknown"
+
+
+def guess_channel_roles(channel_colors: List[str], mito_color: str) -> Tuple[str, str]:
+    """
+    Guesses which channel holds mito and which the cell fill, from per-channel colors and the
+    filename-classifier mito color. Returns (roles, confidence) with 1-indexed roles "mito=I;cell=J".
+    confidence:
+      agree          - construct color known and exactly one channel has that color
+      assumed_green  - construct color unknown; lab default (green mito) matches exactly one channel
+      conflict       - no channel / several channels have the mito color (needs a human)
+      unknown        - channel colors could not be read
+      single_channel - fewer than two channels (no cell fill to pair with)
+    """
+    if len(channel_colors) < 2:
+        return "", "single_channel"
+    if all(c == "unknown" for c in channel_colors):
+        return "", "unknown"
+    known = mito_color in KNOWN_MITO_COLORS
+    target = mito_color if known else "green"
+    mito_idx = [i for i, c in enumerate(channel_colors) if c == target]
+    if len(mito_idx) != 1:
+        return "", "conflict"
+    m = mito_idx[0]
+    others = [i for i, c in enumerate(channel_colors) if i != m and c not in ("unknown", target)]
+    if not others:
+        return "", "conflict"
+    # Prefer the classic partner (green mito + red fill, or red mito + green fill), else the first.
+    partner = {"green": "red", "red": "green"}.get(target)
+    preferred = [i for i in others if channel_colors[i] == partner]
+    c = (preferred or others)[0]
+    return f"mito={m + 1};cell={c + 1}", ("agree" if known else "assumed_green")
+
+
+def assign_channel_roles(series: "SeriesMetadata") -> None:
+    """Fills channel_roles_guess / channel_assignment_confidence from channel_colors + mito_color."""
+    colors = [c for c in series.channel_colors.split("|")] if series.channel_colors else []
+    series.channel_roles_guess, series.channel_assignment_confidence = guess_channel_roles(
+        colors, series.mito_color)
+
+
 def parse_ome_xml_metadata(
     xml_string: str,
     sld_path: Path,
@@ -367,6 +470,7 @@ def parse_ome_xml_metadata(
     min_z: int,
     min_t: int,
     min_c: int,
+    short_min_t: int = 0,
 ) -> List[SeriesMetadata]:
     """
     Parses OME-XML metadata returned by Bio-Formats 'showinf -nopix -omexml-only' to extract
@@ -437,8 +541,34 @@ def parse_ome_xml_metadata(
                 if diffs:
                     time_inc = round(sum(diffs) / len(diffs), 3)
 
+        # Channel identity: OME <Channel Name/EmissionWavelength/ExcitationWavelength/Fluor>.
+        # OME wavelengths default to nm (unlike PhysicalSize, which defaults to um).
+        ch_names: List[str] = []
+        ch_em: List[str] = []
+        ch_ex: List[str] = []
+        ch_colors: List[str] = []
+        for ch in pixels.findall("Channel"):
+            name = ch.attrib.get("Name", "")
+            em = convert_ome_unit(ch.attrib.get("EmissionWavelength"),
+                                  ch.attrib.get("EmissionWavelengthUnit") or "nm", LENGTH_TO_UM)
+            ex = convert_ome_unit(ch.attrib.get("ExcitationWavelength"),
+                                  ch.attrib.get("ExcitationWavelengthUnit") or "nm", LENGTH_TO_UM)
+            em_nm = round(em * 1000.0, 1) if em is not None else None
+            ex_nm = round(ex * 1000.0, 1) if ex is not None else None
+            ch_names.append(name.replace("|", "/"))
+            ch_em.append(f"{em_nm:g}" if em_nm is not None else "")
+            ch_ex.append(f"{ex_nm:g}" if ex_nm is not None else "")
+            ch_colors.append(classify_channel_color(name, em_nm, ex_nm, ch.attrib.get("Fluor", "")))
+
         est_gb = estimate_series_gb(size_x, size_y, size_z, size_c, size_t, bits)
-        qualifies = (size_z >= min_z) and (size_t >= min_t) and (size_c >= min_c)
+        # Full time-lapses, plus (optional) a "short" tier: short_min_t <= T < min_t with a real frame
+        # interval (montage/position series report dt = 0 and are not time-lapses).
+        base_ok = (size_z >= min_z) and (size_c >= min_c)
+        is_full = base_ok and size_t >= min_t
+        is_short = (base_ok and short_min_t > 0 and short_min_t <= size_t < min_t
+                    and time_inc is not None and time_inc > 0)
+        qualifies = is_full or is_short
+        tier = "full" if is_full else ("short" if is_short else "")
         calib_ok = all(v is not None and v > 0 for v in (phys_x, phys_y, phys_z, time_inc))
 
         safe_series = sanitize_filename(series_name)
@@ -468,8 +598,14 @@ def parse_ome_xml_metadata(
                 is_4d_timelapse=qualifies,
                 calibration_complete=calib_ok,
                 extracted_ometiff_relpath=rel_out_path,
+                channel_names="|".join(ch_names),
+                channel_emission_nm="|".join(ch_em) if any(ch_em) else "",
+                channel_excitation_nm="|".join(ch_ex) if any(ch_ex) else "",
+                channel_colors="|".join(ch_colors),
+                analysis_tier=tier,
             )
         )
+        assign_channel_roles(results[-1])
     return results
 
 
@@ -481,6 +617,7 @@ def inspect_sld_via_showinf(
     min_z: int,
     min_t: int,
     min_c: int,
+    short_min_t: int = 0,
 ) -> List[SeriesMetadata]:
     """
     Executes Bio-Formats 'showinf -nopix -omexml-only' in a read-only subprocess to parse
@@ -512,7 +649,7 @@ def inspect_sld_via_showinf(
         raise ShowinfError(f"showinf failed (exit {proc.returncode}): {err_msg[:200]}", err_msg)
     xml_start = stdout_str.find("<OME")
     xml_str = stdout_str[xml_start:]
-    return parse_ome_xml_metadata(xml_str, sld_path, source_root, min_z, min_t, min_c)
+    return parse_ome_xml_metadata(xml_str, sld_path, source_root, min_z, min_t, min_c, short_min_t)
 
 
 def find_companion_sld_dirs(sld_path: Path) -> List[Path]:
@@ -587,6 +724,7 @@ def audit_and_inspect_sld(
     min_z: int,
     min_t: int,
     min_c: int,
+    short_min_t: int = 0,
 ) -> Tuple[List[SeriesMetadata], FileHealthRecord, str]:
     """
     Runs the fast byte-header check followed by showinf inspection. Never raises: returns
@@ -599,7 +737,7 @@ def audit_and_inspect_sld(
 
     try:
         series_list = inspect_sld_via_showinf(
-            sld_path, source_root, showinf_bin, env_vars, min_z, min_t, min_c
+            sld_path, source_root, showinf_bin, env_vars, min_z, min_t, min_c, short_min_t
         )
     except ShowinfError as exc:
         status, summary = classify_showinf_error(exc.raw_stderr)
@@ -631,6 +769,38 @@ def audit_and_inspect_sld(
     return series_list, rec, ""
 
 
+def channel_sidecar_path(ometiff_path: Path) -> Path:
+    """'<dir>/<movie>.ome.tif' -> '<dir>/<movie>.channels.json' (movie id as Stage 3 derives it)."""
+    name = ometiff_path.name
+    for suffix in (".ome.tiff", ".ome.tif", ".tiff", ".tif"):
+        if name.lower().endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return ometiff_path.with_name(f"{name}.channels.json")
+
+
+def write_channel_sidecar(meta: SeriesMetadata, ometiff_path: Path) -> Path:
+    """Writes the per-movie channel identity (names, colors, guessed roles) next to the OME-TIFF."""
+    roles = dict(kv.split("=", 1) for kv in meta.channel_roles_guess.split(";") if "=" in kv)
+    payload = {
+        "sld_path": meta.sld_path,
+        "series_index": meta.series_index,
+        "channel_names": meta.channel_names.split("|") if meta.channel_names else [],
+        "channel_colors": meta.channel_colors.split("|") if meta.channel_colors else [],
+        "mito_label": meta.mito_label,
+        "mito_fp": meta.mito_fp,
+        "mito_color": meta.mito_color,
+        "channel_mito": int(roles["mito"]) if "mito" in roles else None,
+        "channel_cell": int(roles["cell"]) if "cell" in roles else None,
+        "confidence": meta.channel_assignment_confidence,
+    }
+    side = channel_sidecar_path(ometiff_path)
+    tmp = side.with_name(side.name + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp, side)
+    return side
+
+
 def extract_4d_series_to_ometiff(
     meta: SeriesMetadata,
     output_dir: Path,
@@ -650,6 +820,10 @@ def extract_4d_series_to_ometiff(
 
     if dry_run:
         return True, f"[DRY-RUN] Would extract series {meta.series_index} -> {out_path}", 0.0, None
+
+    # Channel-identity sidecar read by Stage 3 (metadata_defaults.channel_assignment: auto).
+    # Rewritten even for existing movies so a re-scan with better construct calls updates it.
+    write_channel_sidecar(meta, out_path)
 
     if out_path.exists() and not overwrite:
         size_gb = round(out_path.stat().st_size / (1024 ** 3), 4)
@@ -871,6 +1045,9 @@ def main() -> int:
     )
     parser.add_argument("--min-z", type=int, default=15, help="Minimum Z slices to count as 3D stack (default: 15)")
     parser.add_argument("--min-t", type=int, default=10, help="Minimum T timepoints to count as time-lapse (default: 10)")
+    parser.add_argument("--short-min-t", type=int, default=0,
+                        help="Also qualify SHORT time-lapses with short-min-t <= T < min-t and a real frame "
+                             "interval (inventory analysis_tier='short'); 0 = off (default)")
     parser.add_argument("--min-c", type=int, default=2, help="Minimum fluorescence channels required (default: 2 for mito-EGFP + tagRFP-T)")
     parser.add_argument(
         "--compression",
@@ -1098,7 +1275,8 @@ def main() -> int:
 
     total_raw_gb = sum(p.stat().st_size for p in sld_files) / (1024 ** 3)
     print(f"Found {len(sld_files)} valid SlideBook container(s) ({total_raw_gb:.2f} GB total raw container size).")
-    print(f"Filtering criteria: SizeZ >= {args.min_z}, SizeT >= {args.min_t}, SizeC >= {args.min_c}")
+    print(f"Filtering criteria: SizeZ >= {args.min_z}, SizeT >= {args.min_t}, SizeC >= {args.min_c}"
+          + (f" (+ short tier: {args.short_min_t} <= SizeT < {args.min_t}, dt > 0)" if args.short_min_t else ""))
     if java_home:
         print(f"Using Java runtime: {java_home}")
 
@@ -1117,6 +1295,7 @@ def main() -> int:
                 args.min_z,
                 args.min_t,
                 args.min_c,
+                args.short_min_t,
             ): sld
             for sld in sld_files
         }
@@ -1134,6 +1313,7 @@ def main() -> int:
                 for s in series_list:
                     s.mito_label, s.mito_fp = call.label, call.mito_fp
                     s.mito_color, s.red_mito_flag = call.mito_color, call.red_mito_flag
+                    assign_channel_roles(s)
             all_series.extend(series_list)
             for s in series_list:
                 if s.is_4d_timelapse:
@@ -1195,6 +1375,7 @@ def main() -> int:
         "filter_criteria": {
             "min_z": args.min_z,
             "min_t": args.min_t,
+            "short_min_t": args.short_min_t,
             "min_c": args.min_c,
             "compression": args.compression,
             "mode": args.mode,

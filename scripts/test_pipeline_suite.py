@@ -485,6 +485,42 @@ class TestMito4DPipelineSuite(unittest.TestCase):
         _, rec2, _ = sld_mod.audit_and_inspect_sld(big, self.tmp_dir, str(fake), dict(os.environ), 15, 10, 2)
         self.assertEqual(rec2.status, "OTHER_ERR")
 
+    def test_01q_channel_identity_and_roles(self):
+        """Channel names/wavelengths are recorded and mito/cell roles guessed per movie: SlideBook
+        laser-line names ("488|561"), wavelength attributes (nm default), red-mito constructs, and
+        conflicts / brightfield channels are flagged instead of guessed."""
+        xml = (
+            '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
+            '<Image ID="Image:0" Name="Snap image - 1"><Pixels SizeX="8" SizeY="8" SizeZ="1" SizeC="1" SizeT="1" '
+            'Type="uint16"><Channel ID="Channel:0:0" Name="Open"/></Pixels></Image>'
+            '<Image ID="Image:1" Name="T_1RHB_MF010"><Pixels SizeX="8" SizeY="8" SizeZ="20" SizeC="2" SizeT="30" '
+            'Type="uint16"><Channel ID="Channel:1:0" Name="488"/><Channel ID="Channel:1:1" Name="561"/></Pixels></Image>'
+            '<Image ID="Image:2" Name="wl"><Pixels SizeX="8" SizeY="8" SizeZ="20" SizeC="2" SizeT="30" Type="uint16">'
+            '<Channel ID="Channel:2:0" Name="ch A" EmissionWavelength="610"/>'
+            '<Channel ID="Channel:2:1" Name="ch B" ExcitationWavelength="0.488" ExcitationWavelengthUnit="µm"/>'
+            '</Pixels></Image></OME>'
+        )
+        series = sld_mod.parse_ome_xml_metadata(xml, Path("/a/MF010.sld"), Path("/a"), min_z=15, min_t=10, min_c=2)
+        self.assertEqual([s.channel_names for s in series], ["Open", "488|561", "ch A|ch B"])
+        self.assertEqual(series[0].channel_assignment_confidence, "single_channel")
+        self.assertEqual(series[1].channel_colors, "green|red")
+        # Unknown construct color: lab default (green mito) is assumed and labelled as such.
+        self.assertEqual((series[1].channel_roles_guess, series[1].channel_assignment_confidence),
+                         ("mito=1;cell=2", "assumed_green"))
+        self.assertEqual((series[2].channel_emission_nm, series[2].channel_excitation_nm), ("610|", "|488"))
+        self.assertEqual(series[2].channel_colors, "red|green")
+        self.assertEqual(series[2].channel_roles_guess, "mito=2;cell=1")
+        # Red-mito construct (e.g. MF010): roles swap relative to the global config default.
+        series[1].mito_color = "red"
+        sld_mod.assign_channel_roles(series[1])
+        self.assertEqual((series[1].channel_roles_guess, series[1].channel_assignment_confidence),
+                         ("mito=2;cell=1", "agree"))
+        # Two green channels or unreadable names are never guessed.
+        self.assertEqual(sld_mod.guess_channel_roles(["green", "green"], "green"), ("", "conflict"))
+        self.assertEqual(sld_mod.guess_channel_roles(["unknown", "unknown"], "red"), ("", "unknown"))
+        self.assertEqual(sld_mod.classify_channel_color("mCherry", None, None), "red")
+        self.assertEqual(sld_mod.classify_channel_color("640 nm", None, None), "far_red")
+
     def test_01n_inventory_calibration_units(self):
         """Verifies the inventory reports um and seconds even when OME stores nm and DeltaT in ms."""
         series = sld_mod.parse_ome_xml_metadata(
@@ -777,6 +813,53 @@ class TestMito4DPipelineSuite(unittest.TestCase):
         np.testing.assert_allclose(sz, np.zeros(n_t), atol=0.6)
 
     @unittest.skipUnless(HAVE_HPC_PACKAGES, HPC_SKIP_MSG)
+    def test_03d_per_movie_channel_mapping_and_cell_count(self):
+        """Channel roles come from the extraction sidecar (red-mito swap), an override CSV wins, a
+        conflicting/missing sidecar falls back to the config; the cell mask counts cell-sized
+        components (multi-cell fields) without changing which cell is kept."""
+        movie_id = "MF010_d1__S01_T_1RHB"
+        movie = self.tmp_dir / f"{movie_id}.ome.tif"
+        movie.write_bytes(b"")
+        meta = sld_mod.SeriesMetadata(
+            cohort_year="2019", sld_path="/a/MF010.sld", sld_filename="MF010.sld", sld_file_size_gb=0.1,
+            series_index=1, series_name="T_1RHB", size_x=8, size_y=8, size_z=20, size_c=2, size_t=30,
+            pixel_type="uint16", bits_per_pixel=16, phys_size_x_um=0.16, phys_size_y_um=0.16,
+            phys_size_z_um=1.0, time_interval_s=11.7, estimated_uncompressed_gb=0.1, is_4d_timelapse=True,
+            calibration_complete=True, extracted_ometiff_relpath=movie.name, mito_color="red",
+            channel_names="488|561", channel_colors="green|red")
+        sld_mod.assign_channel_roles(meta)
+        side = sld_mod.write_channel_sidecar(meta, movie)
+        self.assertEqual(side.name, f"{movie_id}.channels.json")
+        auto = {"channel_mito": 1, "channel_cell": 2, "channel_assignment": "auto"}
+        m = prep_mod.resolve_channel_mapping(movie, movie_id, auto, self.tmp_dir)
+        self.assertEqual((m["channel_mito"], m["channel_cell"], m["source"]), (2, 1, "sidecar_auto"))
+        fixed = dict(auto, channel_assignment="fixed")
+        self.assertEqual(prep_mod.resolve_channel_mapping(movie, movie_id, fixed)["channel_mito"], 1)
+        (self.tmp_dir / "ov.csv").write_text("movie_pattern,channel_mito,channel_cell\nMF010*,1,2\n")
+        m = prep_mod.resolve_channel_mapping(movie, movie_id, dict(auto, channel_override_csv="ov.csv"),
+                                             self.tmp_dir)
+        self.assertEqual((m["channel_mito"], m["source"]), (1, "override_csv"))
+        meta.channel_colors = "green|green"
+        sld_mod.assign_channel_roles(meta)
+        sld_mod.write_channel_sidecar(meta, movie)
+        m = prep_mod.resolve_channel_mapping(movie, movie_id, auto)
+        self.assertEqual((m["channel_mito"], m["source"], m["confidence"]), (1, "config_fixed", "conflict"))
+        side.unlink()
+        self.assertEqual(prep_mod.resolve_channel_mapping(movie, movie_id, auto)["source"], "config_fixed")
+
+        # Two separate "cells" (big blobs) + one speck: 2 cell components, the larger one kept.
+        cell = np.zeros((2, 12, 60, 120), dtype=np.float32)
+        cell[:, 2:10, 10:50, 5:45] = 4000.0       # cell A (larger)
+        cell[:, 3:9, 15:45, 70:100] = 3000.0      # cell B
+        cell[:, 5:6, 55:57, 110:112] = 3000.0     # debris speck
+        stats = {}
+        mask, bbox = prep_mod.compute_cell_mask_and_crop(cell, 0.5, 0.5, 1.0, bg_sigma_xy_um=0.0, stats=stats)
+        self.assertEqual(stats["n_cell_components"], 2)
+        self.assertGreater(stats["n_raw_components"], 2)
+        self.assertGreater(stats["kept_fraction_of_cell_components"], 0.5)
+        self.assertLess(bbox[5], 60)   # crop still around cell A only
+
+    @unittest.skipUnless(HAVE_HPC_PACKAGES, HPC_SKIP_MSG)
     def test_03b_haze_removed_before_gating_and_raw_contrast_qc(self):
         """Top-hat must run before gating (thin hazy processes must not keep their haze), and the raw
         contrast QC must fail pure noise but pass a stack with real puncta."""
@@ -1054,6 +1137,90 @@ class TestMito4DPipelineSuite(unittest.TestCase):
         self.assertGreater(feats[(0, 2)]["geodesic_soma_dist_um"], 0.0)
         self.assertEqual(feats[(0, 3)]["compartment_name"], "outside_cell")
         self.assertTrue(np.isnan(feats[(0, 3)]["geodesic_soma_dist_um"]))
+
+    @unittest.skipUnless(HAVE_HPC_PACKAGES, HPC_SKIP_MSG)
+    def test_03e_mito_derived_cell_mask_and_single_channel(self):
+        """cell_mask.source: a mito-only (C=1) movie runs with a mito-derived envelope (one cell,
+        covering the puncta, no RFP output, tier 'short' for T < min_t) but is refused under the
+        default 'cell_channel'; 'auto' keeps a cytosolic channel and switches away from a
+        fragmented (golgi-like) channel 2."""
+        import copy
+        from scipy import ndimage as ndi
+        rng = np.random.default_rng(11)
+        n_t, n_z, n_y, n_x = 5, 12, 96, 96
+        zz, yy, xx = np.ogrid[:n_z, :n_y, :n_x]
+        soma = ((zz - 6) ** 2 * 4 + (yy - 22) ** 2 + (xx - 48) ** 2) <= 14 ** 2
+        shaft = (np.abs(zz - 6) <= 2) & (yy >= 22) & (yy < 88) & (np.abs(xx - 48) <= 4)
+        cell = soma | shaft
+        # Mito puncta every ~1 um inside the cell (soma + shaft), as in mlsEGFP radial glia.
+        pts = np.zeros((n_z, n_y, n_x), dtype=np.float32)
+        cz, cy, cx = np.nonzero(cell)
+        pick = rng.choice(len(cz), size=220, replace=False)
+        pts[cz[pick], cy[pick], cx[pick]] = 1.0
+        mito = ndi.gaussian_filter(pts, (0.6, 1.0, 1.0))
+        mito = mito / mito.max() * 1500.0
+        # 3 separate equal blobs ~500 um3 each (canary golgi pieces were ~500-10,000 um3, above the
+        # 300 um3 cell-piece floor) = a non-cytosolic channel 2 that fragments the cell mask.
+        golgi = np.zeros_like(pts)
+        for by in (12, 48, 84):
+            golgi[3:10, by - 12:by + 12, 33:63] = 900.0
+        cal = {"PhysicalSizeX": 0.32, "PhysicalSizeY": 0.32, "PhysicalSizeZ": 1.0, "TimeIncrement": 30.0}
+
+        one = np.stack([mito] * n_t)[:, None] + rng.normal(100.0, 3.0, size=(n_t, 1, n_z, n_y, n_x))
+        p1 = self.tmp_dir / "mitoonly_C1.ome.tif"
+        write_tiff(p1, np.clip(one, 0, 65535).astype(np.uint16), metadata=cal)
+        cfg_fixed = copy.deepcopy(self.cfg)
+        cfg_fixed["stage3_preprocessing"].setdefault("cell_mask", {})["source"] = "cell_channel"
+        with self.assertRaises(ValueError):
+            prep_mod.preprocess_movie(p1, self.tmp_dir / "w_fixed", cfg_fixed)
+        cfg_auto = copy.deepcopy(self.cfg)
+        cfg_auto["stage3_preprocessing"].setdefault("cell_mask", {})["source"] = "auto"
+        res = prep_mod.preprocess_movie(p1, self.tmp_dir / "w_auto", cfg_auto)
+        self.assertEqual(res["cell_mask"]["source_used"], "mito")
+        self.assertIsNone(res["channel_mapping"]["channel_cell"])
+        self.assertEqual(res["cell_field"]["n_cell_components"], 1)
+        self.assertEqual(res["analysis_tier"], "short")
+        self.assertFalse((self.tmp_dir / "w_auto" / "mitoonly_C1_cell_RFP_reg.tif").exists())
+        mask, _ = read_tiff(self.tmp_dir / "w_auto" / "mitoonly_C1_cell_mask.tif")
+        x0, y0, z0 = res["stage3_preprocessing_metrics"]["crop_origin_xyz_px"]
+        m = np.zeros((n_z, n_y, n_x), dtype=bool)
+        mk = np.asarray(mask).reshape(-1, *np.asarray(mask).shape[-2:]) > 0
+        m[z0:z0 + mk.shape[0], y0:y0 + mk.shape[1], x0:x0 + mk.shape[2]] = mk
+        self.assertGreater(float(m[pts > 0].mean()), 0.9)          # envelope covers the puncta
+        self.assertLess(float(m.sum()) / float(cell.sum()), 2.5)   # ... without swallowing the field
+
+        two = np.stack([np.stack([mito, golgi])] * n_t) + rng.normal(100.0, 3.0, size=(n_t, 2, n_z, n_y, n_x))
+        p2 = self.tmp_dir / "golgi_C2.ome.tif"
+        write_tiff(p2, np.clip(two, 0, 65535).astype(np.uint16), metadata=cal)
+        res2 = prep_mod.preprocess_movie(p2, self.tmp_dir / "w_golgi", cfg_auto)
+        self.assertEqual(res2["cell_mask"]["source_used"], "mito")
+        self.assertGreaterEqual(res2["cell_mask"]["cell_channel_field"]["n_cell_components"], 3)
+        cyto = np.stack([np.stack([mito, np.where(cell, 600.0, 0.0)])] * n_t) + rng.normal(100.0, 3.0, size=(n_t, 2, n_z, n_y, n_x))
+        p3 = self.tmp_dir / "cyto_C2.ome.tif"
+        write_tiff(p3, np.clip(cyto, 0, 65535).astype(np.uint16), metadata=cal)
+        res3 = prep_mod.preprocess_movie(p3, self.tmp_dir / "w_cyto", cfg_auto)
+        self.assertEqual(res3["cell_mask"]["source_used"], "cell_channel")
+        self.assertTrue(prep_mod.cell_channel_mask_is_fragmented(
+            {"n_cell_components": 6, "kept_fraction_of_cell_components": 0.42}, {}))
+        self.assertFalse(prep_mod.cell_channel_mask_is_fragmented(
+            {"n_cell_components": 2, "kept_fraction_of_cell_components": 0.82}, {}))
+
+    def test_01r_short_timelapse_tier(self):
+        """short_min_t adds a 'short' tier (short_min_t <= T < min_t, real dt); montage series with
+        dt = 0 and T below short_min_t stay excluded; default (0) leaves qualification unchanged."""
+        def px(t, dt):
+            return (f'<Pixels SizeX="8" SizeY="8" SizeZ="20" SizeC="2" SizeT="{t}" Type="uint16" '
+                    f'TimeIncrement="{dt}"><Channel Name="488"/><Channel Name="561"/></Pixels>')
+        xml = ('<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
+               + "".join(f'<Image ID="Image:{i}" Name="s{i}">{px(t, dt)}</Image>'
+                         for i, (t, dt) in enumerate([(30, 11.7), (6, 120.0), (4, 0.0), (3, 60.0)]))
+               + "</OME>")
+        off = sld_mod.parse_ome_xml_metadata(xml, Path("/a/x.sld"), Path("/a"), min_z=15, min_t=10, min_c=2)
+        self.assertEqual([s.is_4d_timelapse for s in off], [True, False, False, False])
+        on = sld_mod.parse_ome_xml_metadata(xml, Path("/a/x.sld"), Path("/a"), min_z=15, min_t=10, min_c=2,
+                                            short_min_t=4)
+        self.assertEqual([s.analysis_tier for s in on], ["full", "short", "", ""])
+        self.assertEqual([bool(s.extracted_ometiff_relpath) for s in on], [True, True, False, False])
 
     @unittest.skipUnless(HAVE_HPC_PACKAGES, HPC_SKIP_MSG)
     def test_08_end_to_end_pipeline_integration(self):
@@ -1387,6 +1554,17 @@ class TestFullRunOrchestration(unittest.TestCase):
         self.assertNotEqual(p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="def")[3], h0[3])
         movie.write_bytes(b"x" * 101)
         self.assertNotEqual(p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="abc")[3], h0[3])
+        # Channel-identity sidecar and override CSV are Stage 3 inputs.
+        h_before = p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="abc")
+        (self.tmp / "m.channels.json").write_text('{"channel_mito": 2, "channel_cell": 1}')
+        h_side = p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="abc")
+        self.assertNotEqual(h_side[3], h_before[3])
+        (self.tmp / "ov.csv").write_text("movie_pattern,channel_mito,channel_cell\nm,1,2\n")
+        cfg.write_text(text.replace('channel_override_csv: ""', 'channel_override_csv: "ov.csv"'), encoding="utf-8")
+        h_ov = p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="abc")
+        self.assertNotEqual(h_ov[3], h_side[3])
+        (self.tmp / "ov.csv").write_text("movie_pattern,channel_mito,channel_cell\nm,2,1\n")
+        self.assertNotEqual(p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="abc")[3], h_ov[3])
 
     @unittest.skipUnless(_installed("yaml") and not sys.platform.startswith("win"), "Requires pyyaml and bash")
     def test_09e_slurm_script_markers_skip_rerun_and_qc_gate(self):

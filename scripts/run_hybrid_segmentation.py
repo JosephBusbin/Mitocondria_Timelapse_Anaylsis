@@ -298,10 +298,19 @@ def watershed_split_3d_temporal(
             keep_apart.append((ci, ids_here))
             continue
         if len(prev_ids) == 1 and len(own) > 1:
-            region = np.zeros_like(binary_3d)
-            region[sl] = cmask
-            strict = seeds(split_hysteresis * seed_prominence_um, region)[sl]
-            src = strict
+            # Strict re-seeding of this component only, on its bounding box padded by one zero
+            # voxel. Elevation outside the component is zeroed either way, so this equals running
+            # seeds() on the full frame (same peaks, same raster-order labels) at a fraction of the
+            # cost: full-frame h_maxima per component dominated Stage 4B on large crops
+            # (Feb18 P117 canary, 984x219x70 px: 564 of 587 s for 3 frames).
+            pad = tuple(slice(max(0, s.start - 1), min(n, s.stop + 1)) for s, n in zip(sl, binary_3d.shape))
+            region = np.zeros(tuple(p.stop - p.start for p in pad), dtype=bool)
+            inner = tuple(slice(s.start - p.start, s.stop - p.start) for s, p in zip(sl, pad))
+            region[inner] = cmask
+            pk = h_maxima(np.where(region, elevation[pad], 0.0).astype(np.float32),
+                          split_hysteresis * seed_prominence_um).astype(bool) & region
+            strict, _ = ndimage.label(ndimage.binary_dilation(pk, structure=footprint) & region)
+            src = strict[inner].astype(np.int32)
         else:
             src = base[sl]
         for oid in np.unique(src[cmask]):

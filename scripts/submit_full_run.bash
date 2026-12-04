@@ -135,9 +135,14 @@ case "${PHASE}" in
         read -r -a COLLECTOR_ARGS <<< "$(python3 "${PLANNER}" collector-args --config "${T_CONFIG}")"
         # Skip-existing is the collector default (no --overwrite); --checksum writes SHA-256 per file;
         # the shard is taken over the extract list, so task K extracts file K.
+        # With the scan's plasmid table the construct color reaches the channels.json sidecars
+        # ('report' never drops files here: the extract list is already label-filtered).
+        FILTER_ARGS=(--mito-filter off)
+        [[ -n "${T_PLASMID}" ]] && FILTER_ARGS=(--plasmid-csv "${T_PLASMID}" --mito-filter report)
+        [[ -n "${T_OVERRIDES}" ]] && FILTER_ARGS+=(--mito-overrides "${T_OVERRIDES}")
         python3 "${SCRIPT_DIR}/collect_4d_sld_timelapses.py" "${T_SOURCE}" "${T_RAW}" \
             --mode extract-ometiff --file-list "${T_LIST}" --shard "${K}/${T_SHARDS}" --report-dir "${OUT}" \
-            --workers 1 --checksum --hpc-raw-root "${T_RAW}" --mito-filter off "${COLLECTOR_ARGS[@]}"
+            --workers 1 --checksum --hpc-raw-root "${T_RAW}" "${COLLECTOR_ARGS[@]}" "${FILTER_ARGS[@]}"
         exit 0 ;;
     __merge)
         parse_task_args "$@"

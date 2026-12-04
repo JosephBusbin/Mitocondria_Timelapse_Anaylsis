@@ -183,7 +183,7 @@ DEFAULT_HPC_RUN: Dict[str, Any] = {
     "run_root": "",
     "log_root": "",
     "job_name_prefix": "mito",
-    "collector": {"min_z": 15, "min_t": 10, "min_c": 2, "compression": "LZW",
+    "collector": {"min_z": 15, "min_t": 10, "min_c": 2, "short_min_t": 0, "compression": "LZW",
                   "extract_labels": ["MITO"], "files_per_scan_shard": 5},
     "scan": {"cpus": 1, "mem_gb": 4, "time": "00:30:00"},
     "merge": {"cpus": 1, "mem_gb": 2, "time": "00:15:00"},
@@ -270,6 +270,25 @@ def ilp_fingerprint(path: Optional[Path]) -> str:
     return sha256_file(p)
 
 
+def channel_mapping_files(config_path: Path, config_text: str, input_path: Optional[Path]) -> List[Tuple[str, Path]]:
+    """The '<movie>.channels.json' sidecar and metadata_defaults.channel_override_csv (if set)."""
+    files: List[Tuple[str, Path]] = []
+    if input_path:
+        name = Path(input_path).name
+        for suffix in (".ome.tiff", ".ome.tif", ".tiff", ".tif"):
+            if name.lower().endswith(suffix):
+                name = name[: -len(suffix)]
+                break
+        files.append(("channels_sidecar", Path(input_path).with_name(f"{name}.channels.json")))
+    m = re.search(r'^\s+channel_override_csv:\s*["\']?([^"\'#\n]*?)["\']?\s*(?:#.*)?$', config_text, re.M)
+    if m and m.group(1).strip():
+        ov = Path(os.path.expandvars(m.group(1).strip()))
+        if not ov.is_absolute():
+            ov = Path(config_path).resolve().parent / ov
+        files.append(("channel_override_csv", ov))
+    return files
+
+
 def compute_stage_hashes(
     config_path: Path,
     repo_dir: Path,
@@ -302,6 +321,9 @@ def compute_stage_hashes(
             h.update(f"script:{name}={digest}\n".encode())
         if stage == 3:
             h.update(f"input={file_fingerprint(input_path)}\n".encode())
+            # Per-movie channel roles (extraction sidecar + optional override CSV) change Stage 3.
+            for tag, extra in channel_mapping_files(config_path, text, input_path):
+                h.update(f"{tag}={sha256_file(extra) if extra.exists() else 'none'}\n".encode())
         if stage == 4:
             h.update(f"ilp={ilp_fingerprint(ilp_path)}\n".encode())
         hashes[stage] = h.hexdigest()
@@ -721,6 +743,22 @@ def run_dirs(run_dir: Path, dry_run: bool) -> Tuple[Path, Path]:
     return state, state / "run_manifest.json"
 
 
+def overlay_executed_manifest(dry_man: "Manifest", executed_path: Path) -> None:
+    """
+    Dry runs plan against what was really submitted: jobs and phase records from the executed
+    manifest replace same-named dry-run entries (dry-only entries are kept), so e.g. 'retry',
+    'stage45' after a real 'stage3', or the canary refit can be previewed before --execute.
+    """
+    if not executed_path.exists():
+        return
+    try:
+        executed = json.loads(executed_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for key in ("jobs", "phases"):
+        dry_man.data.setdefault(key, {}).update(executed.get(key, {}) or {})
+
+
 def init_manifest_provenance(man: Manifest, run_dir: Path, config: Path, repo: Path, dry_run: bool) -> None:
     """Fills/refreshes run-level provenance (git SHA, config hashes)."""
     text = config.read_text(encoding="utf-8")
@@ -961,6 +999,13 @@ def plan_extract(ctx: Ctx, prog: Program, source_dir: Path, after_merge: Optiona
     task = [str(ctx.submit_script), "__extract", "--run-dir", str(ctx.run_dir), "--source-dir", str(source_dir),
             "--file-list", str(extract_list), "--shards", str(n_tasks), "--raw-root", ctx.raw_root,
             "--config", str(ctx.config)]
+    # Same construct calls as the scan (plasmid table + overrides recorded in the manifest), so the
+    # per-movie '<movie>.channels.json' sidecars know red-mito constructs (channel roles swap).
+    scan_info = ctx.man.data.get("phases", {}).get("scan", {})
+    if scan_info.get("plasmid_csv"):
+        task += ["--plasmid-csv", str(scan_info["plasmid_csv"])]
+    if scan_info.get("mito_overrides"):
+        task += ["--mito-overrides", str(scan_info["mito_overrides"])]
     args = ctx.common_args(name, ctx.hpc["primary_partition"], int(ex["cpus"]), int(ex["mem_gb"]), time_min,
                            array=f"1-{n_tasks}%{throttle}")
     prog.note(f"         compression {col['compression']}, at most {throttle} at once (I/O throttle), afterok on the merge")
@@ -1563,6 +1608,8 @@ def make_ctx(args: argparse.Namespace) -> Ctx:
     log_root = hpc.get("log_root") or f"/sciclone/scr30/{user}/mito_logs"
     raw_root = getattr(args, "raw_root", None) or os.environ.get("MITO_RAW_ROOT", "")
     man = Manifest(man_path)
+    if dry:
+        overlay_executed_manifest(man, run_dirs(run_dir, False)[1])
     init_manifest_provenance(man, run_dir, config, REPO_DIR, dry)
     man.data["log_dir"] = str(Path(log_root) / run_dir.name)
     if raw_root:
@@ -1663,6 +1710,7 @@ def cmd_collector_args(args: argparse.Namespace) -> int:
     col = load_hpc_run(Path(args.config))["collector"]
     print(" ".join(shlex.quote(a) for a in [
         "--min-z", str(col["min_z"]), "--min-t", str(col["min_t"]), "--min-c", str(col["min_c"]),
+        "--short-min-t", str(col.get("short_min_t", 0)),
         "--compression", str(col["compression"])]))
     return 0
 

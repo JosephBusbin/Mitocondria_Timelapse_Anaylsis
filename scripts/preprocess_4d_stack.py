@@ -40,11 +40,13 @@ Scientific & Algorithmic Sequence:
 """
 
 import argparse
+import csv
+import fnmatch
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, Optional, Tuple
 
 # Respect SLURM CPU allocation for underlying C/Fortran OpenMP/BLAS threads
 _slurm_cpus = os.environ.get("SLURM_CPUS_PER_TASK", "4")
@@ -70,7 +72,10 @@ EXIT_QC_FAIL = 3  # run_pipeline_slurm.bash stops before Stage 4 on this code (o
 
 def load_config(config_path: Path) -> Dict[str, Any]:
     """Loads pipeline_config.yaml, expanding ${MITO_*} storage placeholders (see pipeline_config_io)."""
-    return _load_pipeline_config(config_path)
+    cfg = _load_pipeline_config(config_path)
+    # Relative paths inside the config (channel_override_csv) resolve next to the config file.
+    cfg["_config_dir"] = str(Path(config_path).resolve().parent)
+    return cfg
 
 
 def parse_metadata(meta_dict: Dict[str, Any], defaults: Dict[str, Any]) -> Dict[str, float]:
@@ -196,6 +201,88 @@ def apply_drift_correction_inplace(
             )
 
 
+def resolve_channel_mapping(
+    input_path: Path, movie_id: str, meta_defaults: Dict[str, Any], config_dir: Optional[Path] = None
+) -> Dict[str, Any]:
+    """
+    Chooses the 1-indexed mito / cell channels for one movie. Priority:
+      1. metadata_defaults.channel_override_csv (movie_pattern,channel_mito,channel_cell
+         [,cell_mask_source]; fnmatch; an empty channel_cell means "no cell fill: mito mask")
+      2. '<movie>.channels.json' sidecar from extraction, when channel_assignment is 'auto' and the
+         sidecar confidence is 'agree' or 'assumed_green' (red-mito constructs swap the channels)
+      3. metadata_defaults.channel_mito / channel_cell
+    Returns {"channel_mito", "channel_cell", "source", "confidence", "detail"} for provenance.
+    """
+    fixed = {
+        "channel_mito": int(meta_defaults.get("channel_mito", 1)),
+        "channel_cell": int(meta_defaults.get("channel_cell", 2)),
+        "source": "config_fixed",
+        "confidence": "",
+        "detail": "",
+    }
+    override = str(meta_defaults.get("channel_override_csv", "") or "").strip()
+    if override:
+        ov_path = Path(os.path.expandvars(override))
+        if not ov_path.is_absolute() and config_dir is not None:
+            ov_path = config_dir / ov_path
+        if not ov_path.exists():
+            raise FileNotFoundError(f"metadata_defaults.channel_override_csv not found: {ov_path}")
+        with open(ov_path, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                pattern = (row.get("movie_pattern") or "").strip()
+                if pattern and fnmatch.fnmatch(movie_id, pattern):
+                    cell = (row.get("channel_cell") or "").strip()
+                    return {
+                        "channel_mito": int(row["channel_mito"]),
+                        "channel_cell": int(cell) if cell else None,
+                        "source": "override_csv",
+                        "confidence": "manual",
+                        "detail": f"{ov_path.name}: {pattern}",
+                        # optional column: cell_channel | mito | auto for this movie
+                        "cell_mask_source": (row.get("cell_mask_source") or "").strip().lower(),
+                    }
+    mode = str(meta_defaults.get("channel_assignment", "fixed")).strip().lower()
+    if mode != "auto":
+        return fixed
+    sidecar = input_path.with_name(f"{movie_id}.channels.json")
+    if not sidecar.exists():
+        fixed["detail"] = "no channels.json sidecar (movie extracted before channel identity was recorded)"
+        return fixed
+    try:
+        info = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        fixed["detail"] = f"unreadable sidecar {sidecar.name}: {exc}"
+        return fixed
+    conf = str(info.get("confidence", ""))
+    if conf in ("agree", "assumed_green") and info.get("channel_mito") and info.get("channel_cell"):
+        return {
+            "channel_mito": int(info["channel_mito"]),
+            "channel_cell": int(info["channel_cell"]),
+            "source": "sidecar_auto",
+            "confidence": conf,
+            "detail": (f"channels {info.get('channel_names')} colors {info.get('channel_colors')}; "
+                       f"construct {info.get('mito_fp') or '?'} ({info.get('mito_color') or '?'})"),
+        }
+    fixed["confidence"] = conf
+    fixed["detail"] = (f"sidecar confidence '{conf}' (channels {info.get('channel_names')}, colors "
+                       f"{info.get('channel_colors')}, construct color {info.get('mito_color')}): "
+                       "kept the config default; add an override row if wrong")
+    return fixed
+
+
+def cell_channel_mask_is_fragmented(stats: Dict[str, Any], mask_cfg: Dict[str, Any]) -> bool:
+    """
+    'auto' rule: the cell-channel mask is not a single cell outline when it breaks into several
+    cell-sized pieces and the kept (largest) piece is a minority of them. Canary 2026-12-01: cytosolic
+    fills (JEB008 p2a-tagRFPt, P117) kept 0.82-1.00 with 1-2 pieces; golgi (73297) and CEPIA (p58220)
+    channels kept 0.25-0.46 with 4-8 pieces.
+    """
+    n = int(stats.get("n_cell_components", 1))
+    kept = float(stats.get("kept_fraction_of_cell_components", 1.0))
+    return (n >= int(mask_cfg.get("auto_min_components", 3))
+            and kept < float(mask_cfg.get("auto_max_kept_fraction", 0.6)))
+
+
 def compute_cell_mask_and_crop(
     ch_cell_reg: np.ndarray,
     dx_um: float,
@@ -205,14 +292,29 @@ def compute_cell_mask_and_crop(
     pad_z_um: float = 2.0,
     bg_sigma_xy_um: float = 5.0,
     bg_sigma_z_um: float = 3.0,
+    stats: Optional[Dict[str, Any]] = None,
+    min_component_um3: float = 300.0,
+    min_component_frac: float = 0.10,
+    smooth_sigma_um: Optional[float] = None,
+    closing_um: float = 0.0,
 ) -> Tuple[np.ndarray, Tuple[int, int, int, int, int, int]]:
     """
     Computes an exact 3D binary cell mask from the time-averaged cytosolic channel and
     returns (cropped_mask_3d, bbox_tuple) where bbox is (z_min, z_max, y_min, y_max, x_min, x_max).
+    If 'stats' is given it is filled with a cells-per-field measurement (no behaviour change):
+    n_cell_components = components >= min_component_um3 AND >= min_component_frac x the largest,
+    plus their volumes and the fraction of thresholded volume kept (the largest component).
+    smooth_sigma_um / closing_um are used for the MITO-derived envelope (cell_mask.source: mito):
+    an isotropic physical Gaussian (instead of the default 1x2x2-voxel one) blurs separate puncta
+    into one envelope, and a binary closing bridges the gaps between mitochondria along a process.
     """
     # Time-average suppresses transient noise and highlights the stationary radial glial arbor
     time_avg = np.mean(ch_cell_reg, axis=0)  # Shape: (Z, Y, X)
-    smoothed = ndimage.gaussian_filter(time_avg, sigma=(1.0, 2.0, 2.0))
+    if smooth_sigma_um and smooth_sigma_um > 0:
+        smoothed = ndimage.gaussian_filter(
+            time_avg, sigma=(smooth_sigma_um / dz_um, smooth_sigma_um / dy_um, smooth_sigma_um / dx_um))
+    else:
+        smoothed = ndimage.gaussian_filter(time_avg, sigma=(1.0, 2.0, 2.0))
     # Subtract the broad out-of-focus glow before thresholding. Without this, Triangle on the raw
     # average lands just above background: the mask swallowed the soma's halo (practice #39) and
     # merged a NEIGHBORING cell's soma into the target cell (practice #20).
@@ -229,9 +331,35 @@ def compute_cell_mask_and_crop(
         s_norm.reshape((-1, s_norm.shape[-1])), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_TRIANGLE
     )
     binary = s_norm > max(1, int(th_val))
+    if closing_um and closing_um > 0:
+        cz = max(0, int(round(closing_um / dz_um)))
+        cy = max(1, int(round(closing_um / dy_um)))
+        cx = max(1, int(round(closing_um / dx_um)))
+        zz, yy, xx = np.ogrid[-cz:cz + 1, -cy:cy + 1, -cx:cx + 1]
+        ball = (zz / max(cz, 0.5)) ** 2 + (yy / cy) ** 2 + (xx / cx) ** 2 <= 1.0
+        # Pad by the radius first: scipy's closing erodes against the array border, which would
+        # trim any cell lying within closing_um of the frame/stack edge.
+        pw = ((cz, cz), (cy, cy), (cx, cx))
+        binary = ndimage.binary_closing(np.pad(binary, pw), structure=ball)[
+            cz:cz + binary.shape[0], cy:cy + binary.shape[1], cx:cx + binary.shape[2]]
 
     # Retain only the largest 3D connected component (the target electroporated radial glial cell)
     labeled, num_cc = ndimage.label(binary)
+    if stats is not None:
+        voxel_um3 = float(dx_um) * float(dy_um) * float(dz_um)
+        sizes = np.bincount(labeled.ravel())[1:] if num_cc > 0 else np.zeros(0, dtype=np.int64)
+        vols = np.sort(sizes.astype(np.float64) * voxel_um3)[::-1]
+        largest = float(vols[0]) if vols.size else 0.0
+        big = vols[(vols >= min_component_um3) & (vols >= min_component_frac * largest)] if vols.size else vols
+        stats.update({
+            "n_cell_components": int(big.size),
+            "n_raw_components": int(num_cc),
+            "component_volumes_um3": [round(float(v), 1) for v in big[:8]],
+            "kept_fraction_of_mask_volume": round(largest / float(vols.sum()), 4) if vols.size else 0.0,
+            "kept_fraction_of_cell_components": round(largest / float(big.sum()), 4) if big.size else 0.0,
+            "min_component_um3": float(min_component_um3),
+            "min_component_frac": float(min_component_frac),
+        })
     if num_cc > 1:
         counts = np.bincount(labeled.ravel())
         counts[0] = 0  # Ignore background label 0
@@ -422,29 +550,51 @@ def preprocess_movie(
     for msg in calib_warnings:
         print(f"[{movie_id}] [CALIBRATION WARNING] {msg}", file=sys.stderr)
 
-    ch_mito_idx = int(meta_defaults.get("channel_mito", 1)) - 1
-    ch_cell_idx = int(meta_defaults.get("channel_cell", 2)) - 1
+    channel_mapping = resolve_channel_mapping(
+        input_path, movie_id, meta_defaults,
+        Path(cfg["_config_dir"]) if cfg.get("_config_dir") else None)
     n_channels = raw_data.shape[1]
-    if max(ch_mito_idx, ch_cell_idx) >= n_channels:
+    mask_cfg = p_cfg.get("cell_mask", {}) or {}
+    mask_source_cfg = str(channel_mapping.get("cell_mask_source") or mask_cfg.get("source", "cell_channel")).strip().lower()
+    if mask_source_cfg not in ("cell_channel", "mito", "auto"):
+        raise ValueError(f"stage3_preprocessing.cell_mask.source must be cell_channel|mito|auto, got {mask_source_cfg!r}")
+    if n_channels == 1:
+        # Mito-only time-lapse (no cell fill): only possible with a mito-derived cell mask.
+        if mask_source_cfg == "cell_channel":
+            raise ValueError(
+                f"{movie_id}: single-channel movie (C=1) but stage3_preprocessing.cell_mask.source is "
+                "'cell_channel'. Set it to 'auto' or 'mito' to build the cell mask from the mito signal.")
+        channel_mapping.update({"channel_mito": 1, "channel_cell": None, "source": "single_channel",
+                                "detail": "C=1: mito-only movie"})
+    ch_mito_idx = channel_mapping["channel_mito"] - 1
+    ch_cell_idx = channel_mapping["channel_cell"] - 1 if channel_mapping.get("channel_cell") else None
+    print(f"[{movie_id}] Channels: mito=C{ch_mito_idx + 1}, cell="
+          f"{'C' + str(ch_cell_idx + 1) if ch_cell_idx is not None else 'none'} "
+          f"({channel_mapping['source']}{'; ' + channel_mapping['detail'] if channel_mapping['detail'] else ''})")
+    if max(ch_mito_idx, ch_cell_idx if ch_cell_idx is not None else 0) >= n_channels:
         raise ValueError(
-            f"{movie_id}: needs channels {ch_mito_idx + 1} (mito) and {ch_cell_idx + 1} (cell) "
+            f"{movie_id}: needs channels {ch_mito_idx + 1} (mito) and {(ch_cell_idx or 0) + 1} (cell) "
             f"but the file has C={n_channels} (shape TCZYX={raw_data.shape})."
         )
 
     if dry_run:
         print(f"[DRY-RUN] Validated {movie_id} shape {raw_data.shape} and calibration {calib}")
-        return {"movie_id": movie_id, "stage3_preprocessing_metrics": {"qc_status": "DRY_RUN"}}
+        return {"movie_id": movie_id, "channel_mapping": channel_mapping,
+                "stage3_preprocessing_metrics": {"qc_status": "DRY_RUN"}}
 
     ch_mito = raw_data[:, ch_mito_idx].astype(np.float32, copy=True)  # Shape: (T, Z, Y, X)
-    ch_cell = raw_data[:, ch_cell_idx].astype(np.float32, copy=True)  # Shape: (T, Z, Y, X)
+    ch_cell = (raw_data[:, ch_cell_idx].astype(np.float32, copy=True)  # Shape: (T, Z, Y, X)
+               if ch_cell_idx is not None else None)
     del raw_data  # Free raw buffer immediately to save RAM on compute node
     n_t, n_z, n_y, n_x = ch_mito.shape
 
     # 1. Fast4DReg 3D Drift Registration
     drift_cfg = p_cfg.get("drift_correction", {})
-    print(f"[{movie_id}] Running Fast4DReg 3D drift registration on Channel 2...")
+    reg_channel = ch_cell if ch_cell is not None else ch_mito
+    print(f"[{movie_id}] Running Fast4DReg 3D drift registration on the "
+          f"{'cell' if ch_cell is not None else 'mito (single-channel)'} channel...")
     sx, sy, sz = estimate_fast4dreg_drift(
-        ch_cell,
+        reg_channel,
         max_shift_xy=int(drift_cfg.get("max_shift_xy_px", 25)),
         max_shift_z=int(drift_cfg.get("max_shift_z_px", 5)),
     )
@@ -466,7 +616,8 @@ def preprocess_movie(
                 f"{sz[t]*calib['dz_um']:.3f},{tot_um:.3f}\n"
             )
 
-    apply_drift_correction_inplace(ch_cell, sx, sy, sz)
+    if ch_cell is not None:
+        apply_drift_correction_inplace(ch_cell, sx, sy, sz)
     apply_drift_correction_inplace(ch_mito, sx, sy, sz)
     max_drift_um = float(
         np.max(
@@ -481,8 +632,7 @@ def preprocess_movie(
     # 2. 3D Auto-Cropping & Exact Cell Mask Generation
     crop_cfg = p_cfg.get("auto_crop_3d", {})
     print(f"[{movie_id}] Computing 3D cell mask and bounding box...")
-    cell_mask_exact, bbox = compute_cell_mask_and_crop(
-        ch_cell,
+    mask_kwargs = dict(
         dx_um=calib["dx_um"],
         dy_um=calib["dy_um"],
         dz_um=calib["dz_um"],
@@ -490,10 +640,43 @@ def preprocess_movie(
         pad_z_um=float(crop_cfg.get("padding_z_um", 2.0)),
         bg_sigma_xy_um=float(p_cfg.get("cytosolic_roi_gate", {}).get("background_sigma_xy_um", 5.0)),
         bg_sigma_z_um=float(p_cfg.get("cytosolic_roi_gate", {}).get("background_sigma_z_um", 3.0)),
+        min_component_um3=float(crop_cfg.get("min_cell_component_um3", 300.0)),
+        min_component_frac=float(crop_cfg.get("min_cell_component_frac", 0.10)),
     )
+    mito_mask_kwargs = dict(
+        mask_kwargs,
+        smooth_sigma_um=float(mask_cfg.get("mito_smooth_sigma_um", 1.0)),
+        closing_um=float(mask_cfg.get("mito_closing_um", 3.0)),
+    )
+    cell_field_stats: Dict[str, Any] = {}
+    mask_info: Dict[str, Any] = {"source_config": mask_source_cfg, "source_used": "", "reason": ""}
+    if ch_cell is not None and mask_source_cfg in ("cell_channel", "auto"):
+        cell_mask_exact, bbox = compute_cell_mask_and_crop(ch_cell, stats=cell_field_stats, **mask_kwargs)
+        mask_info.update(source_used="cell_channel", reason="configured" if mask_source_cfg == "cell_channel" else
+                         "auto: cell-channel mask is one dominant cell")
+        if mask_source_cfg == "auto" and cell_channel_mask_is_fragmented(cell_field_stats, mask_cfg):
+            mask_info["cell_channel_field"] = dict(cell_field_stats)
+            cell_field_stats = {}
+            cell_mask_exact, bbox = compute_cell_mask_and_crop(ch_mito, stats=cell_field_stats, **mito_mask_kwargs)
+            mask_info.update(source_used="mito", reason=(
+                f"auto: cell-channel mask fragmented ({mask_info['cell_channel_field']['n_cell_components']} pieces, "
+                f"largest {mask_info['cell_channel_field']['kept_fraction_of_cell_components']:.0%}); "
+                "channel 2 is probably not a cytosolic fill"))
+    else:
+        cell_mask_exact, bbox = compute_cell_mask_and_crop(ch_mito, stats=cell_field_stats, **mito_mask_kwargs)
+        mask_info.update(source_used="mito", reason="single-channel movie" if ch_cell is None else "configured")
+    if mask_info["source_used"] == "mito":
+        mask_info.update(mito_smooth_sigma_um=mito_mask_kwargs["smooth_sigma_um"],
+                         mito_closing_um=mito_mask_kwargs["closing_um"])
+    print(f"[{movie_id}] Cell mask source: {mask_info['source_used']} ({mask_info['reason']})")
     z_min, z_max, y_min, y_max, x_min, x_max = bbox
+    if cell_field_stats.get("n_cell_components", 1) > 1:
+        print(f"[{movie_id}] [MULTI-CELL] {cell_field_stats['n_cell_components']} cell-sized components "
+              f"(volumes um3 {cell_field_stats['component_volumes_um3']}); kept the largest "
+              f"({cell_field_stats['kept_fraction_of_cell_components']:.0%} of them).", file=sys.stderr)
 
-    ch_cell_cropped = np.ascontiguousarray(ch_cell[:, z_min:z_max, y_min:y_max, x_min:x_max])
+    ch_cell_cropped = (np.ascontiguousarray(ch_cell[:, z_min:z_max, y_min:y_max, x_min:x_max])
+                       if ch_cell is not None else None)
     ch_mito_cropped = np.ascontiguousarray(ch_mito[:, z_min:z_max, y_min:y_max, x_min:x_max])
     del ch_cell, ch_mito
 
@@ -531,7 +714,9 @@ def preprocess_movie(
         z_info = compensate_z_attenuation_inplace(
             ch_mito_cropped,
             float(z_cfg.get("trigger_drop_ratio", 0.30)),
-            cell_4d=ch_cell_cropped,
+            # The fit assumes a CYTOSOLIC fill; skip it when the mask came from mito (no cell
+            # channel, or channel 2 judged not cytosolic).
+            cell_4d=ch_cell_cropped if mask_info["source_used"] == "cell_channel" else None,
             cell_mask=cell_mask_exact,
             max_gain=float(z_cfg.get("max_gain", 3.0)),
         )
@@ -573,14 +758,15 @@ def preprocess_movie(
     ch_mito_cropped *= dilated_mask[np.newaxis, :, :, :]
 
     ch_mito_norm = ch_mito_cropped.astype(np.uint16)
-    ch_cell_norm = np.clip(ch_cell_cropped, 0, 65535).astype(np.uint16)
 
     mito_norm_path = work_dir / f"{movie_id}_mito_norm.tif"
     cell_reg_path = work_dir / f"{movie_id}_cell_RFP_reg.tif"
 
-    print(f"[{movie_id}] Exporting normalized stacks: {mito_norm_path.name}, {cell_reg_path.name}")
+    print(f"[{movie_id}] Exporting normalized stacks: {mito_norm_path.name}"
+          f"{', ' + cell_reg_path.name if ch_cell_cropped is not None else ' (no cell channel)'}")
     write_tiff(mito_norm_path, ch_mito_norm, metadata=calib)
-    write_tiff(cell_reg_path, ch_cell_norm, metadata=calib)
+    if ch_cell_cropped is not None:
+        write_tiff(cell_reg_path, np.clip(ch_cell_cropped, 0, 65535).astype(np.uint16), metadata=calib)
 
     qc_pass = (snr >= float(norm_cfg.get("min_snr_gate", 2.5))) and (
         max_drift_um <= float(drift_cfg.get("qc_max_total_drift_um", 15.0))
@@ -597,6 +783,13 @@ def preprocess_movie(
         "calibration": calib,
         # Non-empty means some calibration came from pipeline_config.yaml defaults, not the file.
         "calibration_warnings": calib_warnings,
+        "channel_mapping": channel_mapping,
+        "cell_field": cell_field_stats,
+        "cell_mask": mask_info,
+        # "full" = T >= hpc_run.collector.min_t (event rates comparable); "short" = fewer frames
+        # (morphology + short tracks; aggregate keeps them out of pooled event-rate statistics).
+        "analysis_tier": ("full" if n_t >= int((cfg.get("hpc_run", {}) or {}).get("collector", {}).get("min_t", 10))
+                          else "short"),
         "stage3_preprocessing_metrics": {
             "drift_engine": "Fast4DReg",
             "crop_origin_xyz_px": [int(x_min), int(y_min), int(z_min)],
