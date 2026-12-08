@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **In production now** | `bestman_mito_2d_v3.ilp` (used for the first full run, `mito_run1_2026-12-02`) |
-| **You are training** | `bestman_mito_2d_v4.ilp`: a new file. **Never overwrite or "Save As" over v3.** |
+| **In production now** | `bestman_mito_2d_v4.ilp` (since 2026-12-07). The first full run, `mito_run1_2026-12-02`, used v3. |
+| **Trained with this protocol** | `bestman_mito_2d_v4.ilp` (done). For a v5, use a new file name. **Never overwrite or "Save As" over v3 or v4.** |
 | **ilastik version** | **1.4.2**, Pixel Classification workflow (the same version SciClone runs headless) |
 | **Training data** | 11 stacks in `/sciclone/data10/<user>/mito_pipeline/ilastik_training/v4_sample_2026-12-03/` (1.2 GB) |
 | **Updated** | 2026-12-04 |
@@ -239,6 +239,7 @@ If a stack fails, add a few corrective strokes there (Step 4f) and check the oth
 **You do NOT need the `Prediction Export` applet.** On SciClone, Stage 4A runs ilastik headless and chooses the export format itself (see the note below). The `.ilp` only has to carry the trained classifier.
 
 1. With **Live Update ON**, wait until the prediction has finished drawing for the current view. The Random Forest is then trained, and saving stores it in the project.
+   - **If you removed a stack (lane) or changed labels after the last Live Update, the trained classifier is discarded.** Turn Live Update on again and wait for the prediction before saving. Otherwise the project is saved without a classifier and Step 8 fails with *"no trained classifier stored"* (this happened with the first v4 upload, 2026-12-04).
 2. **Project → Save Project** (`bestman_mito_2d_v4.ilp`). The first save after "Copy into project file" writes about 1.2 GB of image data and can take a minute.
 3. **Project → Close Project** (or quit ilastik) **before copying the file.** ilastik keeps the `.ilp` (an HDF5 file) open while the project is loaded; close it first so the file on disk is complete.
 
@@ -294,7 +295,7 @@ The project is ready only if the last line says **`Verdict: READY`**. Expected l
 - `[PASS]` label order `['Mitochondria', 'Background']`;
 - `[PASS]` trained classifier stored;
 - `[PASS]` features computed in 2D;
-- `[PASS]` 11 lines `lane lane0000` … `lane0010`: storage `ProjectInternal`;
+- `[PASS]` one line per stack (`lane lane0000`, `lane0001`, …): storage `ProjectInternal`. There are 11 if you kept every stack; v4 was trained on 9 (see History);
 - `[PASS]` at least 150 Mitochondria and 300 Background voxels;
 - `[WARN] in-cell Background not checked`. **This WARN is expected for v4; do not pass `--cell-mask`.** The option takes the cell mask of *one* movie and tests the Background strokes of *all* stacks against it, so with 11 stacks the percentage would be meaningless. The in-cell rule is checked instead by the Stage 4 foreground fraction in Step 9, and the pipeline stops any movie where more than 50 % of the cell is called mitochondria (exit 5).
 
@@ -363,7 +364,8 @@ python3 - "$SAMPLE/training_manifest.csv" "$RUN1" "$VAL/movies_v4_val.txt" <<'PY
 import csv, sys
 manifest, run1, out = sys.argv[1:4]
 sample_ids = [r["movie_id"] for r in csv.DictReader(open(manifest))]
-excluded = {r["movie_id"] for r in csv.DictReader(open(run1 + "/movie_exclusions.csv"))}
+excluded = {r["movie_id"] for r in csv.DictReader(open(run1 + "/movie_exclusions.csv"))
+            if not r["reason"].startswith("cell_out_of_view")}   # edge exclusions stay: classifier test only
 path_of = {r["movie_id"]: r["movie_path"] for r in csv.DictReader(open(run1 + "/results/qc_dashboard.csv"))}
 id_of = {p: i for i, p in path_of.items()}
 canary = [l.strip() for c in "SML" for l in open(run1 + "/lists/canary_" + c + "_c1.txt") if l.strip()]
@@ -372,7 +374,7 @@ open(out, "w").write("\n".join([path_of[i] for i in sample_ids] + held_out) + "\
 print(len(sample_ids), "training-sample movies +", len(held_out), "held-out canary movies ->", out)
 PY
 ```
-Expected: the `diff` shows the four changes listed above, and the script prints `11 training-sample movies + 9 held-out canary movies`. The comments at the end of the changed lines still mention v3 and the old factors; that is harmless (only the values are read). (Checked 2026-12-04: both commands give exactly this output, and all 20 input movies exist.)
+Expected: the `diff` shows the four changes listed above, and the script prints `11 training-sample movies + 9 held-out canary movies`. Only the duplicate exclusions are skipped. Two held-out movies whose cell leaves the frame (excluded from analysis on 2026-12-04, see `DATA_EXCLUSIONS.md`) stay in: they still test the classifier on unseen images. The comments at the end of the changed lines still mention v3 and the old factors; that is harmless (only the values are read). (Checked 2026-12-04: both commands give exactly this output, and all 20 input movies exist.)
 
 ### 9c. Submit Stage 3, Stages 4–5 and the aggregate
 Run each command first **as shown** (dry run: read it), then again with **`--execute`** added at the end. The three phases can be submitted one right after the other: the dependencies make Stages 4–5 wait for Stage 3.
@@ -539,7 +541,7 @@ ilastik_classifier_provenance:
 | v1 | 2026-11-23 | Practice Series #20 (`…S20…_mito_norm_t0-4-9.tif`), 1 movie | 137 Mitochondria / 116 Background voxels, painted mostly on saturated cores. The S20 mito channel turned out to have **no signal** (≈ 0 σ; a photoactivatable construct), so the classifier was effectively an intensity threshold (output correlated 0.97 with raw intensity). Its first upload also arrived as a 0-byte file. Led to: the raw-signal QC (FAIL_NO_SIGNAL, exit 3), Rule A2, and the size/SHA-256 checks in Step 7. |
 | v2 | 2026-11-24 | Practice Series #39 (`…S39…_mito_norm_t0-2-5.tif`) | Only 15 Mitochondria / 16 Background voxels, and **0 % of the Background inside the cell**. It learned "inside the cell = mitochondria" and called 99.4 % of the cell foreground; Stage 4 then tiled the cytoplasm into about 95 fake "mitochondria" per frame. Led to: the pre-flight check, Rule A3 (in-cell Background) and the exit-5 guard (`max_foreground_fraction_of_cell: 0.5`). |
 | v3 | 2026-11-24 | Practice Series #39, same stack | 58 Mitochondria / 262 Background voxels (below the 150/300 rule of thumb, so the current checker says NOT READY), all at time point 0; 44 % in-cell Background; 2D features. Plausible on S39 (0.4 % of the cell, 20–41 objects/frame). Production model for mito_run1 (SHA-256 starts `303c51bc`). Across 85 real movies it over-called noise on low-contrast movies, fragmented crowded shafts, under-called some high-contrast movies, and left saturated cores as rings. |
-| v4 | 2026-12-04 → | 11 stratified stacks (this protocol) | Replaces the earlier "3 stacks A/B/C" recipe (in practice v1–v3 were each trained on a single practice movie): a handful of movies cannot represent an archive that spans 2019–2025, several constructs and two objectives. |
+| v4 | 2026-12-04 → | 11 stratified stacks prepared; **9 used**. Stacks 7 (`2021jul05_jeb009 … d1 S16`) and 9 (`18dec2021_jeb08-21 … d2 S06`) were removed by the trainer: the whole cell glows and there are no distinguishable mitochondria. Both stay in the Step 9 validation as unseen movies. | Replaces the earlier "3 stacks A/B/C" recipe (in practice v1–v3 were each trained on a single practice movie): a handful of movies cannot represent an archive that spans 2019–2025, several constructs and two objectives. |
 
 ---
 
