@@ -1055,3 +1055,300 @@ This file serves as persistent local memory for AI agents operating in this repo
   2. Step 9 validation needs the user's OK for cluster use (~20 jobs, ~50 GB scr30, ~1.5–3 h).
   3. The per-cell multi-cell design is pending user approval; it touches Stage 3, the wrapper, aggregate, QC, the sample script, tests and docs. After that comes the Snakemake branch.
   4. A full v4 rerun of mito_run1 needs Stage 3 regenerated: their `mito_norm` was deleted, and the per-cell change will invalidate the Stage 3 markers anyway.
+
+## 2026-12-04 (night), Claude Opus 5.5, session c452e753: per-cell analysis sizing
+- **User**:
+  - committed the work;
+  - approved the Step 9 validation (v4 coming soon);
+  - asked whether per-cell analysis of multi-cell fields is a big or small change. The user doesn't want large pipeline changes now and doesn't need multiple cells per field.
+- **Measurement** (`/sciclone/scr30/jbusbin/qc_contrast_diag/edge_survey.py`, light, dev; reads provenance crop box + `_drift_shifts.csv` + inventory size; raw position = registered − shift; 5 µm XY / 2 µm Z crop padding removed):
+  - Of 85 mito_run1 movies, **77 come within 10 µm of an XY edge or 2 µm of a Z end in some frame**.
+  - 54 come within 5 µm XY / 0 µm Z.
+  - **14 have the kept cell leaving the XY frame**; 30 reach the Z ends.
+  - Only 15 of the strict-rule failures are multi-cell fields.
+  - Conclusion: radial glia are framed tightly, so the proposed strict in-view rule would reject almost every movie, single-cell ones included.
+- **Advice given**:
+  - do not build the per-cell fan-out: about 8–10 files plus a Snakemake checkpoint, and rerun cost, for little gain;
+  - instead, add a QC flag computed after the fact (minimum edge margin per frame, cell leaves the frame), with no Stage 3 change and no rerun. Awaiting the user's choice.
+
+## 2026-12-04 (night, cont.), Claude Opus 5.5, session c452e753: edge QC flag
+- **User**: drop the full per-cell analysis (out of scope) and go with the QC flag.
+- **Actions**:
+  - **`scripts/aggregate_results.py`**:
+    - `crop_padding_um()` reads `stage3_preprocessing.auto_crop_3d.padding_*` from the manifest's config;
+    - `edge_margins()` takes the crop box minus padding (a clipped side counts as touching), applies raw = registered − shift per frame, and measures against the inventory `size_x/y/z`;
+    - `edge_flag()`;
+    - new dashboard columns `edge_margin_xy_um`, `edge_margin_z_um`, `edge_flag`; summary keys `edge_flags_complete`, `edge_flag_rule`; CLI option `--near-edge-xy-um` (default 5);
+    - flag only: no auto-exclusion.
+  - **Test 09h** (synthetic: central OK, drift-out LEAVES_FRAME_XY, clipped AT_Z_END, missing drift → no flag). Suite: 50 run, all OK (3 skipped), srun on bora.
+  - **Re-aggregated mito_run1** (srun, 1 core): still 82 complete / 1 failed / 3 excluded; copied to `outputs/_runs/`.
+    - Edge flags: AT_Z_END 32, LEAVES_FRAME_XY 2, LEAVES_FRAME_XY;AT_Z_END 25, NEAR_EDGE_XY 2, NEAR_EDGE_XY;AT_Z_END 11, OK 10.
+    - XY margin bins: out > 10 µm 6, 5–10 µm 6, 1–5 µm 9, < 1 µm 6, inside < 5 µm 13, inside ≥ 5 µm 42.
+  - **Validation**: `/sciclone/scr30/jbusbin/qc_contrast_diag/mask_edge_check.py` (exact cell mask + drift): 26/28 flagged movies also leave the frame by mask; the 2 others are within 0.9 and 1.6 µm.
+    - The earlier survey estimate of 14 was optimistic: it added the padding back on clipped sides.
+  - Docs: `DATA_EXCLUSIONS.md` has a new flag section; README updated.
+- **Pending**: the user picks the XY exclusion threshold; then add rows to `<run1>/movie_exclusions.csv`, update the tally, and re-aggregate.
+
+## 2026-12-04 (night, cont. 2), Claude Opus 5.5, session c452e753: edge exclusions applied
+- **User**: exclude movies whose cell is out of view by more than 1 µm.
+- **Actions**:
+  - `mask_edge_check.py` now writes `<run1>/edge_mask_check.csv` (box and exact-mask margins for the flagged movies; srun).
+  - Rule: exclude when both the box margin and the mask margin are < −1 µm.
+    - The box only ever overstates exclusion, so only flagged movies needed the mask check.
+    - **18 added** to `<run1>/movie_exclusions.csv`, reason `cell_out_of_view_xy: ... by X um`, evidence columns filled.
+    - 3 kept (box < −1 but mask ≥ −1): Feb18th D6 S08 (+0.93), 26mar2025 S20 (+1.59), 2021jul05 d1 S40 (−0.35).
+    - Backup of the previous file: `/sciclone/scr30/jbusbin/qc_contrast_diag/movie_exclusions_before_edge_2026-12-04.csv`.
+  - Re-aggregated (srun): **64 complete, 1 failed, 21 excluded**. `movie_exclusions.csv` and `edge_mask_check.csv` copied to `outputs/_runs/mito_run1_2026-12-02/`.
+  - Overlap check:
+    - no v4 training-sample movie is excluded;
+    - 2 held-out canary movies (26mar2025 S09, 2021jul05 d2 S27) are now excluded. Protocol Step 9b skips only non-edge exclusions, so validation keeps 20 movies (re-verified from the manual text: 11 + 9).
+  - `DATA_EXCLUSIONS.md`: tally row, a per-movie table (margin, frame-0 contact, drift), the overruled 3, the cohort effect, and the S12 note updated. README updated.
+- **Next**:
+  - the user trains v4, then runs Step 9;
+  - the uncommitted changes: aggregate_results.py, test suite, manual, DATA_EXCLUSIONS.md, README, PROMPT_LOG.
+
+## 2026-12-04 (night, cont. 3), Claude Opus 5.5, session c452e753: user's v4 training observations
+- **User (training v4 now)**:
+  - stack 9, `18dec2021_jeb08-21_jr19_d2__S06`, shows no distinguishable mitochondria; the whole cell glows;
+  - stack 10, `26mar2025 S20`, looks like several cells;
+  - improvement plateaus after about 3 stacks;
+  - training is slow;
+  - many `QOpenGLFramebufferObject: Framebuffer incomplete, missing attachment.` messages.
+- **Checked**:
+  - **S06 channel mapping is consistent with its metadata**: 488/green = mito (C2), 561 = cell, sidecar confidence "agree".
+  - **Construct question**: the lab's `coded File names.txt` (2021Fall and FengKettelbergerBestman2023) lists `F: pgc1a+: jeb008+jr19`, `G: con: jeb009+jr19`. jeb009 = UAS-mlsEGFP (from file names), so **jeb008 is probably a PGC1α construct**.
+    - If jeb008 is not a mito marker, the green channel of the jeb08-21 movies is not mitochondria.
+    - If it is (PGC1α drives mitochondrial biogenesis), the network may be too dense to resolve.
+    - Affected movies in run1: 12DECEMBER21 S05, 18dec2021 d2 S06 (training stack 9), d3 S12 (already edge-excluded), t4r S18.
+  - **Image test** `qc_contrast_diag/channel_diffuseness.py` (frame-0 green–red r, punctateness): **inconclusive**. jeb08 movies r 0.86–0.95, but known P117 mlsEGFP+uasRFP controls also reach r 0.93–0.97, because raw whole-cell shape and depth falloff dominate. Not used for any decision.
+  - **26mar2025 S20**: the mito-derived mask kept 1 of 9 cell-sized pieces (17 % of the mask volume). TOMM20 2025 fields contain touching cells, so the kept piece can span several cells. Pixel classification is unaffected; per-cell metrics for that cohort are less reliable.
+- **Advice**:
+  - remove the S06 lane, or leave it unlabelled (Rule C); keep S20;
+  - the plateau is expected; speed tips given;
+  - the OpenGL messages are viewer rendering warnings, not classifier errors.
+- **Open for the user/lab**: what does jeb008 encode? Then decide on the jeb08-21 movies, and whether experimental condition (pgc1a+ / control / MO) should be a per-movie metadata column.
+
+## 2026-12-04 (night, cont. 4), Claude Opus 5.5, session c452e753: v4 uploaded, pre-flight, Step 9 Stage 3 submitted
+- **User**:
+  - `2021jul05_jeb009 … d1 S16` (stack 7) also shows a whole-cell glow. That is jeb009 = mlsEGFP, so the glow is not specific to jeb008.
+  - `Feb18th D4 S06` (stack 2) is nearly all noise (the intended noise stratum).
+  - `Mar9th D1_45 S06` (stack 6) is fine.
+  - Removed stacks 7 and 9 from the project.
+  - "Maybe reconsider our mito labels at some point."
+  - Uploaded v4; start Step 9 (approved earlier).
+- **Step 7**: `bestman_mito_2d_v4.ilp` is 2,018,588,336 bytes, sha256 `25545da44d6c03d1be1c2bfa5aabba880f9507f1f73afc2da3b884c2f928840b`, HDF5 OK.
+- **Step 8: NOT READY.** There is no `PixelClassification/ClassifierForests` (v3 has Forest0000–4).
+  - Probable cause: the classifier was discarded by the lane removal and the project was saved without re-running Live Update.
+  - Everything else passes: 1.4.2, label order, 2D features, 9 lanes ProjectInternal, 537 Mito / 1,038 Background voxels; every stack has both classes at t 0, 1, 2.
+  - Asked the user to re-run Live Update, save, close and re-upload, overwriting v4 (this upload never passed and was never used; its sha is recorded above).
+- **Step 9 started (Stage 3 only; it does not use the .ilp)**:
+  - 9a/9b run verbatim from the manual: 4 config changes, 11 + 9 = 20 movies.
+  - Arrays 770355 (S, 8), 770356 (M, 10), 770357 (L, 2, hima). Run dir `/sciclone/scr30/jbusbin/ilastik_v4_val/mito_runs/ilastik_v4_val`.
+  - Stages 4–5 will be submitted only after the corrected v4 passes Step 8.
+- **Manual**:
+  - Step 6 now warns that removing a lane or changing labels discards the classifier;
+  - Step 8 lane count is no longer fixed at 11;
+  - the History row records that v4 used 9 stacks.
+- **Open**: re-check the "MITO" labels of movies whose green channel looks diffuse (jeb008 and some jeb009); what jeb008 encodes.
+
+## 2026-12-04 (late night), Claude Opus 5.5, session c452e753: v4 READY, Step 9 queued overnight
+- **User**: v4 re-saved and re-uploaded; "get all the tasks that we can going for the night".
+- **v4 final**: 2,019,254,761 bytes, sha256 `aa94700aa59eb477b0b176e0872fd7ef99415327f881e3f9e09419446aa44296`, modified 2026-12-04 20:24.
+  - Step 8 **READY** (0 FAIL, 1 WARN = the expected `--cell-mask` warning): classifier stored, 9 lanes, 537 / 1,038 voxels.
+  - The earlier upload `25545da4…` (no classifier) was overwritten.
+- **Step 9 run `ilastik_v4_val`** (isolated: `/sciclone/scr30/jbusbin/ilastik_v4_val/`; logs `/sciclone/scr30/jbusbin/mito_logs/ilastik_v4_val/`):
+  - Stage 3: 770355 (S 8), 770356 (M 10), 770357 (L 2, hima). **All 20 COMPLETED**: 16 PASS, 4 QC_WARNING, no fail. Longest 26.7 min.
+  - Stages 4–5: 770381 (L 2, hima, 199 GB / 6 h), 770382 (M 10, 88 GB / 2 h 41 m), 770383 (S 8, 26 GB / 48 m). The dry run had no "no valid ilastik project" warning.
+  - Aggregate: 770401, afterany on 770381–3.
+  - Comparison: 770402, afterany on 770401. `step9d_compare.sbatch` runs the manual's Step 9d block verbatim (`step9d_compare_body.sh`), writing `.../mito_runs/ilastik_v4_val/v3_vs_v4.csv` plus a log in mito_logs. It was smoke-tested on dev with mito_run1 as the stand-in v4.
+- **Morning checklist**:
+  1. `bash scripts/submit_full_run.bash status --run-id ilastik_v4_val --config $VAL/pipeline_config_v4_val.yaml --execute` (with the 9a exports).
+  2. If any TIMEOUT/OOM: `retry --phase stage45 ... --execute`, then aggregate again, then re-run `step9d_compare.sbatch`.
+  3. Judge `v3_vs_v4.csv` against the Step 9e criteria. Visual checks: one movie per stratum + the outliers.
+  4. Pass → Step 10 (switch `project_file`), plus one combined rerun of mito_run1 (Stage 3 must be regenerated).
+- Note: the 2 trainer-removed stacks (jeb08 d2 S06, jeb009 jul05 d1 S16) are in the run as unseen movies, although the compare table labels them `sample`.
+- Uncommitted: aggregate_results.py, test suite, protocol manual, DATA_EXCLUSIONS.md, README, PROMPT_LOG.
+
+## 2026-12-05 (morning), Claude Opus 5.5, session c452e753: data transfer check
+- **User**: do we have all the data we want from the lab PC? (ilastik can be done elsewhere.)
+- **Checked (read-only)**:
+  - The batch lists in `manifests/lab_pc_filter_results_2026-12-01/` vs `/sciclone/scr10/jeblab/bestman_lab_data/archive`:
+    - MITO 223/223, REVIEW 322/322, PILOT 8/8 present, none zero-byte; 545 `.sld`, 3.29 TB;
+    - Globus checksum-verified both tasks (0 faults).
+  - `globus_batch.txt` lists 558 files; the 13 not transferred are all in `duplicates.txt`, each with its other copy present (the "13 duplicate copies removed").
+  - Lab-PC results folder and plasmid CSV are already uploaded (11 files, verified 2026-12-01). The v4 `.ilp` and the training stacks are on SciClone with recorded sha256.
+- **Verdict**: the transfer is complete for the planned scope. **The F: backup drive must be kept**: it is the master copy (scr10 is scratch; purge policy unconfirmed) and still holds the uncollected long-path lab records, PHOTOACTIVATABLE/NOT_MITO data and any experiment sheets.
+- **Side finding for the later MITO-label review**:
+  - the plasmid list maps `JEB009 = pSox2bd_tagRFPt_p2a-tagRFPt` (not mito), while movie names read `jeb009-uasmlsEGFP`;
+  - the archive folder `asym and neurogenic/jeb008pgc1a` confirms jeb008 = PGC1α.
+
+## 2026-12-05, Claude Opus 5.5, session c452e753: REVIEW hand-sort checked; construct identities resolved; v4 validation status
+- **v4 validation (Step 9) finished overnight**: 20/20 complete, all `bestman_mito_2d_v4.ilp`, max foreground 7.9 % of the cell. Against the Step 9e criteria:
+  - pass: under-call (4.4× / 3.9× objects), 2025 / objective / channel-2 within 0.5–2×;
+  - fail: noise over-call (1.07× / 1.23×, still > 1,000 objects per frame), crowded (1.24×), references + held-out (median 2.1× objects, 1.9× foreground);
+  - v4 is more liberal across the board. Whether its extra objects are dim mitochondria or texture needs a visual check.
+  - Panels: batch job 772551 (`qc_contrast_diag/v3_v4_panels.py` / `.sbatch`) → `/sciclone/data10/jbusbin/mito_pipeline/ilastik_training/v4_validation_panels_2026-12-05/`. The first attempt (srun 772546) was cancelled when the session ended; probe 772550 was cancelled (queue).
+- **User's REVIEW hand-sort** (`review_images.md`; row numbers = `manifests/lab_pc_filter_results_2026-12-01/mito_review.csv` data rows, header excluded; verified on rows 212–214):
+  - **Included**: plasmid F/G (3096–3102) + PlasmidI_t2r_TL (3095; the user's 3103 is `Ashley_Test/C0.tiff`).
+    - Written to `manifests/review_decisions.csv`: 3 rows, matching exactly 8 REVIEW slides. The empty template was kept as `review_decisions_2026-12-01_template.csv`.
+    - Content: the 7 plasmidF/G slides are day 1–3 static z-stacks (out of scope); the only qualifying 4D series is `d3_27oct2021_PlasmidI_t2r` (T10), a duplicate of `27oct2021_PlasmidI_d3` S14.
+  - **Data check of the "not of interest" rows**: 31 slides with 61 qualifying 4D series. Most are clearly off-target (GCaMP, GOLT golgi, zebrafish, IB4, Hoechst, yeast, slime, "AXON").
+    - **But** `2021Fall/27oct2021_PlasmidH_d3/_d3resave/_d5` and `PlasmidI_d3/_d5/_d6` (rows 1171–1179) hold 14 series, ~11 unique 4D movies, 488 nm only.
+    - Also unresolved: `MON_22october2021.sld` (2 series) and 2018summer `ppargc1aMO` slides (3 series, multi-cell).
+- **Constructs** (plasmid table + `2021Fall/coded File names.txt`):
+  - JR19 = pUAS-mlsEGFP (mito, green); JEB008 = pSox2bd_ppargc1a_p2a-tagRFPt (PGC1α OE, red); JEB009 = pSox2bd_tagRFPt (control, red).
+  - Codes: F = pgc1a+ (JEB008+JR19); G = con (JEB009+JR19); H = pgc1aMO + JEB009 + JR19; I = conMO + JEB009 + JR19. J–O, A–D have no mito marker.
+  - **Corrects the earlier hypothesis**: jeb008 is not GFP-tagged. The green channel of the jeb/jr19 movies is mlsEGFP, so the channel mapping is right. The whole-cell glow appears in both control and PGC1α animals (probably mlsEGFP overexpression / cytosolic spill).
+  - The "JEB009 plasmid mismatch" is not one: movie names list both the red plasmid and the mito marker.
+- **Pending the user**:
+  - add the coded H/I slides (pattern `*plasmid[FGHI][_.]*` on the code table, 11 unique movies)?
+  - MON_22october2021, 2018summer multi-cell;
+  - the visual v4 decision.
+
+## 2026-12-05, user + Claude Opus 5.5: coded plasmid H/I movies added
+- **User**: checked the 11 PlasmidH/I series in SlideBook. All are mitochondria, adequate or better (`d5_27oct2021_PlasmidH_t1r - 1` a little blurry but acceptable). "Add them all with a note about manual review."
+- **Actions**:
+  - `manifests/review_decisions.csv`: 6 rows for the reviewed slides (`27oct2021_PlasmidH_d3`, `_d3resave` = identical copy, `_d5`; `PlasmidI_d3`, `_d5`, `_d6`) with manual-review notes.
+    - A first glob `27oct2021_Plasmid[HI]_d*.sld` also caught the unreviewed d1/d2/d6 slides (no 4D series), so it was narrowed to explicit files.
+    - Verified with `construct_classifier.match_override`: 14 REVIEW slides MITO → 15 qualifying 4D series → 11 unique (dedup key).
+  - New `manifests/review_manual_checks_2026-12-05.csv`: per-series verdicts, condition code and condition.
+  - `DATA_EXCLUSIONS.md`: a REVIEW section (included, MITO-but-unusable, and the excluded row ranges with reasons and 4D counts). README updated.
+- **Next**:
+  - these 11 enter the next run through `--mito-overrides`;
+  - the v4 decision after the panels (job 772551).
+
+## 2026-12-06, Claude Opus 5.5, session c452e753: preprocessing audit (literature + Stage 3 sweep) and v3/v4 panels
+- **SUPERSEDED IN PART**: several findings and the proposal below were wrong. See the correction entry that follows.
+- **User**: "check on the comparison images, I must make the classifier decision soon". Suspects preprocessing/standardization is off.
+  - Asked for an independent literature review of similar pipelines, a review of our steps against it, and preprocessing variants run on a known-good file. Wants to compare many files.
+- **Literature** (new beyond the curated set; PMC pages blocked by captcha, Nature paywalled, so code was read on GitHub instead):
+  - **Nellie** (Lefebvre 2025, `nellie/segmentation/filtering.py`, `labelling.py`):
+    - no background subtraction;
+    - Frangi-type multiscale filter, sigmas from min/max radius 0.25–1 µm and the voxel size, Z anisotropy handled;
+    - threshold = min(Otsu, triangle) on log filter output, per frame.
+  - **Mitometer** (Lefebvre 2021, MATLAB):
+    - background = minimum over a range of disk-median filters;
+    - one threshold per movie, optimised on ≤ 10 frames for stable object number and area;
+    - no normalization, no bleach correction.
+  - **Mitochondria Analyzer** (Chaudhry 2020): rolling ball 1.25 µm, sigma filter, CLAHE, gamma, adaptive threshold (block 1.25 µm).
+  - **MiNA** (Valente 2017): median + unsharp mask + CLAHE.
+  - **ImageJ Subtract Background**: radius ≥ radius of the largest object that is not background; 3×3 pre-smoothing.
+  - **Segos 2024** (in vivo mtGFP): global threshold was enough, no bleach correction.
+  - **Miura 2020**: histogram matching assumes a stable intensity distribution.
+  - **CSBDeep/StarDist**: percentile normalization (1–99.8), by default without clipping.
+- **Panels**:
+  - Job 772551 had failed: the venv has no matplotlib.
+  - `qc_contrast_diag/v3_v4_panels.py` rewritten with OpenCV: one Z-slice, per-slice display window, magenta = clipped at 50000.
+  - Jobs 772710/772714 → `/sciclone/data10/jbusbin/mito_pipeline/ilastik_training/v4_validation_panels_2026-12-05/` (8 PNG).
+  - v3 and v4 labels confirmed aligned (identical cell masks and drift between runs).
+  - Observations:
+    - 29Oct2020 S26 (clean tubules): same foreground, but v4 splits tubules into beads (126 vs 92 objects).
+    - Feb18 D4 S06: deep-slice noise, stretched by the Z gain, becomes clipped speckle; v4 calls it objects (72 vs 0).
+    - 26mar2025 S09: v4 labels the rims of ~5 µm blobs.
+    - Mar9th / Feb26 S28: v3 misses the saturated perinuclear cluster that v4 labels.
+- **Sweep** `qc_contrast_diag/preproc_sweep.py` + `.sbatch` (diagnostic; the pipeline is unchanged; v1 kept as `preproc_sweep_v1_2026-12-06.py`):
+  - Method:
+    - rebuilds Stage 3 from the raw OME-TIFF for sampled frames, using the movie's drift CSV, crop box and cell mask;
+    - 'baseline' calls the Stage 3 functions;
+    - reproduction check against the real `mito_norm`: r = 1.0 and 0 voxels differ for 3 movies; Feb18 r ≥ 0.9975 (Z gain fitted on 12 of 13 frames).
+  - Metrics come from raw-defined mito/cytoplasm (DoG):
+    - AUC is biased toward DoG-like filters (gauss_bg), so that variant is disregarded.
+  - Job 772713: 4 movies × 15 variants × 12 frames, 1 h 03 min. → `/sciclone/data10/jbusbin/mito_pipeline/preproc_sweep_2026-12-06/` (`SWEEP_README.md`, `sweep_summary.csv`, per-movie sheets).
+  - Findings:
+    1. **Top-hat r15 (31 px = 5.7 µm disk)**:
+       - hollows 20 % / 8 % / 6 % / 0 % of large bright regions (≥ 3 µm across) in Mar9th / S16 / 18dec / Feb18;
+       - in Mar9th the soma outline's corners become a ring of fake puncta (zoom.png);
+       - r30 and r60 hollow none; r7 hollows up to 47 % and lowers AUC.
+       - Largest bright regions: 5–7 µm across. By the ImageJ rule that needs radius ≥ ~19 px.
+       - r30 leaves more cytoplasmic haze, which lowers d' in the hazy movies.
+    2. **P99.9 clip**:
+       - clips 1.4 / 2.8 / 3.6 / 7.9 % of mito voxels; P99.99 cuts that about 10× with identical AUC.
+       - Raw saturation check (`raw_saturation.py`, srun, 7 movies): no movie reaches the camera ceiling (1–2 voxels at max). The clipping is purely a normalization artifact; in 29Oct2020 S26 the max is 11× P99.9.
+    3. **Z gain** (applied to 6 run-1 movies, always at the 3× cap; fitted drop 0.71–0.95): turning it off raises AUC in both affected sweep movies (0.9948 → 0.9981, 0.9977 → 0.9995). Visibly amplifies deep noise.
+    4. **Linear-interpolation drift shift**:
+       - per-frame cytoplasm Laplacian variance correlates with the sub-pixel shift (r −0.82 to −0.90);
+       - frame-to-frame CV is 0.13–0.32; cubic halves it (0.06–0.20). Whole-pixel shifts are untested; added to job 772722.
+    5. **Fine**:
+       - the median (removing it doubles noise-texture variation; Feb18 AUC 0.998 → 0.986);
+       - gating (top-hat before gate: no edge artifact);
+       - histogram matching vs ratio: equal separability; ratio has slightly fewer zeros; un-corrected decline 0.27–0.74 last/first.
+  - **Raw contrast gate**:
+    - the two noise over-call movies are at 5.3σ and 8.3σ (> 1,000 objects/frame); the next is 10.2σ (60 objects/frame);
+    - current gate 3σ; a 10σ gate would separate them.
+- **Running**: job 772722 → `preproc_sweep_2026-12-06_many/`.
+  - 11 movies × {minimal, baseline, tophat_r20, tophat_r30, p99_99, no_zgain, reg_cubic, reg_integer, candidate}, 8 frames;
+  - candidate = r30 + no Z gain + P99.99 + whole-pixel shifts.
+- **Pending the user**:
+  - whether to change Stage 3 (proposal: top-hat r20–30, ceiling P99.99 or headroom, Z gain off, whole-pixel/cubic shifts, raw gate 10σ). Any change means v5 retraining; labels may carry over if the stack geometry is unchanged.
+  - the classifier decision.
+
+## 2026-12-06, Claude Opus 5.5, session c452e753: CORRECTION to the preprocessing audit
+- **Job 772722** (11 movies, COMPLETED, 1 h 14 min): candidate vs baseline AUC worse in 10/11, d' worse in 11/11, clipped mito voxels fewer in 11/11.
+  - Caveat: the metric favours small background kernels (DoG reference), and the candidate is offset from its reference by the whole-pixel rounding. So "not shown to be better", rather than "proven worse".
+- **`qc_contrast_diag/check_claims.py`** (srun). Retracted claims:
+  - *Soma bumps are fake mitochondria* (Mar9th): 36 of 41 are brighter in the raw than pixels at the same depth from the soma edge; 3 are not. Keep top-hat r15.
+  - *v4 fragments tubules* (29Oct2020 S26): v4 splits 15-21 % of v3 objects, but 20-21 % of v4 objects merge several v3 ones. Its extra objects are mostly new.
+  - *v4 over-calls noise, v3 does not* (72 vs 0): an artifact of picking slices by v4 foreground. Whole volume: 1,282 vs 1,392 objects (Feb18, t0).
+  - *26mar2025 S09 rims = top-hat hollowing*: the sweep finds 0 hollowed regions there.
+  - *P99.99 ceiling has no cost*: it dims everything else to 0.50-0.90 of its current value, differently per movie, which hurts standardization.
+  - *Whole-pixel shifts cost <= 0.09 um*: up to 0.5 um in Z.
+  - *Z gain in 6 run-1 movies*: 5 (the sixth is the practice movie S39).
+- **Holds**: sub-pixel blur changes frame texture (r <= -0.5 in 8/11 movies without t0; 7 frames each; effect on labels untested; cubic lowers the CV in 8/11). Z gain off raises AUC in both movies tested. Raw data are not saturated.
+- **New**: v3 covers 0 % of voxels at the 50000 ceiling in all 8 movies x 3 frames; v4 covers 82-100 %.
+- **Revised recommendation**: keep Stage 3, choose v4 over v3, no v5 for preprocessing reasons. Raw-contrast gate 3 -> 10 sigma would drop 2 analysed movies (64 -> 62).
+- **Open**: whether v4's extra dim objects are real (held-out median 2.1x objects).
+- Neutral-slice panels: `ilastik_training/v4_validation_panels_2026-12-06_neutral/`.
+
+## 2026-12-07 (evening), Claude Opus 5.5, session c452e753: v4 chosen, gate 10 sigma, mito_run2 queued
+- **User**:
+  - "Keep v4 for sure"; fine with raising the raw-contrast cutoff; prefers conservative over overzealous detection; asked what "% of slice" and "P(mito) mean" meant; image panels to continue with every result.
+  - Then: look at earlier results and "queue all the jobs we can for tomorrow, pushing the pipeline towards the finish line", with more validation to check by eye.
+- **Config**: `project_file: bestman_mito_2d_v4.ilp`; `min_contrast_sigma` 3 -> 10. Test 09 and the protocol manual header updated; note in `DATA_EXCLUSIONS.md`.
+- **Test suite** (job 780783): 50 run, 3 skipped, 1 error, not caused by the config: test 05b's temporary folder cannot be deleted while a memory-mapped file is open, because this job put TMPDIR on NFS (scr30). Its assertions passed.
+- **H/I movies**: 5 slides scanned and extracted with `review_decisions.csv` (run `mito_run2_hi_extract`, jobs 780787-780790, all COMPLETED). 11 movies, exactly the user's 11; checksums in `<run>/extract/merged/`.
+- **mito_run2_2026-12-07** (97 movies = run 1's 86 + 11 H/I), run dir `/sciclone/scr30/jbusbin/mito_runs/mito_run2_2026-12-07/`:
+  - **Before any command: `source <run dir>/env.sh`** (scratch `mito_work_v4`, outputs `outputs_v4`; run 1's v3 files stay untouched).
+  - Config `<run dir>/pipeline_config_mito_run2.yaml` = repo config + `cell_mask.source: auto`, `min_c: 1`, `short_min_t: 4`, `time_factor: 8.0`, `mem_factor: 2.625`, and Stage 4-5 memory 2.0/GB + base 8.0 + 4.0 per worker frame (S 39 GB, M 63 GB; measured peaks about 25 and 50 GB).
+  - Inventory `<run dir>/scan/merged/sld_4d_inventory.csv` = run 1's, with the 5 slides' rows replaced by the new scan. `movie_exclusions.csv` copied from run 1.
+  - Jobs: Stage 3 780825 (S 39), 780826 (M 53), 780827 (L 5); Stages 4-5 780830 (S), 780829 (M), 780828 (L); aggregate 780831; panels 780832 (afterany chain).
+  - hima is full for > 1 day, so the L arrays were changed with scontrol to `batch,hima`, 80 GB (Stage 3) and 64 GB / 6 h (Stages 4-5). The GPU-node exclusion was cleared by mistake in that edit and restored at once; no task ran on a GPU node.
+- **New script** `scripts/make_validation_panels.py`: per movie a segmentation, a tracks and an events sheet, plus `START_HERE.md` and `visual_check.csv`. Tested on 4 v4-validation movies (780797, 780800: 0 errors). Run 2's output: `/sciclone/data10/jbusbin/mito_pipeline/run2_visual_check/`.
+- **Finding, needs the user's eye: fission/fusion events look unreliable.** 24 events sampled evenly (not picked) from 4 v4-validation movies: the agent saw no clear split or merge in any; most are outlines changing on an unchanged mitochondrion, and one "fission" (29Oct2020 S26, 299 of 299) looks like a fusion. Agent's judgement only, 4 movies.
+- **Next**: check failures (retry TIMEOUT/OOM: `retry --phase stage45`, then aggregate and `sbatch <run dir>/panels.sbatch`); edge flags of the H/I movies; the user's verdicts in `visual_check.csv`; if the events are confirmed unreliable, do not report event counts until the event rule is fixed. Do not edit stage scripts or the run config while it runs.
+
+## 2026-12-08 (morning), Claude Opus 5.5, session c452e753: mito_run2 finished
+- **User**: "Is the run done?" Yes: all jobs ended by 04:58, no crash, timeout or OOM. 97 movies: **73 complete, 3 stopped by the 10-sigma gate** (Feb18 D4 S06, Feb26 D6_45 S02, 2021_feb25 D2 S06), **21 excluded** (run 1's list; one of them, 02apr2025 t4-6d1 S09 at 4.44 sigma, also failed the gate). All 11 H/I movies complete. Panels: 73 movies, 0 errors.
+- **v4 vs v3 (62 movies in both)**: objects/frame median 1.9x; 25 movies > 2x. Extreme: Feb26 D3_45_b S02, 28 -> 631 (14.8 sigma). Agent viewed its panel: v4 outlines the one bright structure v3 missed, plus many specks in dim haze. Feb26 D5_45 S03 and 2019_Nov23 S10 show the same pattern more mildly.
+- **H/I edge flags (bounding box; not yet checked on the exact mask; nothing excluded)**: out of frame by 15.65 um (H_d3 S46), 1.44 um (H_d5 S04), 1.22 um (I_d3 S14); the user's rule is > 1 um.
+- **Pending the user**: visual check; event reliability; whether to tighten v4 against specks; edge exclusions for the three H/I movies.
+
+## 2026-12-08 (midday), Claude Opus 5.5, session c452e753: manual review recorded, fission/fusion cut
+- **User**: completed `visual_check.csv` for every movie. Comments: v4 probability maps helpful; segmentation good overall; tracks mostly aligned; fission/fusion not consistent enough, because the images lack the detail. Cut fission/fusion from the scope; Cellpose considered, but it cannot help where the eye cannot tell. Record the review and how it was done, use it to update the data handling, move to the next step.
+- **Tally (73 movies; the user said 74, the file has 73 rows plus a header)**: segmentation 56 good / 15 too many / 2 too few; tracks 63 good / 10 bad; events 19 real / 21 not real / 33 unsure; keep 70 / 3. Good segmentation and good tracks: 54. Full record: `DATA_EXCLUSIONS.md`.
+- **Agent checks**:
+  - Stage 5 builds tracks as connected components over ALL links, so split/merge links join separate tracks: 3,803 of 19,633 tracks (19 %), holding 46 % of tracked objects. Removing those links from `all_edges.csv` (estimate, same 4-object minimum): 25,055 tracks, 1 % fewer objects, median length 10 -> 9 frames, median displacement 2.21 -> 2.15 um.
+  - Stage 5B writes `_remodeling_events.csv` only when there are events, so a rerun in place would leave the old file behind and `aggregate_results.py` would pool it.
+  - Reviewer's note on no. 39 (Mar9th D2 S05, noise late in the movie) confirmed: about 160 tracked objects/frame until frame 170, then 210-290. Notes of first-frame noise (21, 24, 46) do not show in tracked counts (those movies: frame 0 at or below later frames).
+  - Edge check on the exact mask (srun, 1 core): H_d3 S46 out by 15.65 um in 5 of 6 frames, H_d5 S04 by 1.44 um in 1 of 10; I_d3 S14 inside. All other flagged, kept movies within 1 um.
+- **Changed**: `DATA_EXCLUSIONS.md`, `README.md`, `PROMPT_LOG.md` only. `visual_check.csv` untouched.
+- **Proposed, waiting for the user's OK** (more than 3 files, plus a Slurm run):
+  1. `pipeline_config.yaml`: `allow_track_splitting` and `allow_track_merging` false.
+  2. `aggregate_results.py` + test: drop the event table and columns; add the review verdicts to `qc_dashboard.csv`.
+  3. Add the 3 rejected movies to run 2's `movie_exclusions.csv`.
+  4. Rerun Stage 5 into a new output folder (run 2's outputs stay), then aggregate.
+  5. Then the per-movie condition column and the group comparison: main set = the 54 good/good movies, repeated on all kept movies as a check.
+- **Open question**: exclude H_d3 S46 and H_d5 S04 under the 1 um rule, although the review says keep?
+
+## 2026-12-08 (afternoon), Claude Opus 5.5, session c452e753: run 3 and the whole-set description
+- **User**: approved the 4 proposed steps with cluster jobs; skip Cellpose; exclude both plasmid H movies; no. 24 only if realignment makes it valid; other clusters if bora is full, but not astral (having issues); the whole-set description is the main goal, with a small exploratory section. Then approved the finishing plan: **cell outlines stay as they are, no new run.**
+- **Run** `/sciclone/scr30/jbusbin/mito_runs/mito_run3_2026-12-08` (`env.sh`, config, `movie_exclusions.csv`, `manual_review.csv`): run 2's files linked into `mito_work_run3`, then `run_pipeline_slurm.bash --stages 5`. Jobs (bora): prepare 781582, tests 781583, test movie 781585, Stage 5 781588/781589/781590, aggregate 781591, final description 781689. Four Stage 5 tasks "failed" only because those movies have no segmentation (QC stop).
+- **Outcome**: 67 kept, 27 excluded, 3 stopped; main set 50 recordings. Numbers and limits: `README.md`. Exclusions: `DATA_EXCLUSIONS.md`.
+- **Changed**: `pipeline_config.yaml`, `scripts/aggregate_results.py`, `scripts/test_pipeline_suite.py`; new `scripts/describe_run.py`, `config/movie_conditions.csv`; `README.md`, `DATA_EXCLUSIONS.md`.
+- **Reproduce**: `sbatch <run3>/describe.sbatch` (its panels step needs the 5 `*_Probabilities.tif` links, now in `mito_work_run3`). Checks in `/sciclone/scr30/jbusbin/qc_contrast_diag/run3_checks/`: `jitter.py`, `with_s04.py`, `copies.py`.
+- **Decisions**: measures fixed before any result; per-cell measures limited to whole-cell outlines, also before seeing results; movement compared at the same 45-75 s lag in every movie; no significance tests on PGC1a (too few recordings).
+- **Handoff**: nothing is running. Open: the user to commit. A fix for the cell outlines would need Stages 3-5 again and the user's go-ahead. Parked: v4 provenance YAML, Snakemake branch rebase, label review of the glow movies.
+
+## 2026-12-08 (afternoon, 2), Claude Opus 5.5, session c452e753: "t1", "t2" is not assumed to be the tadpole
+- **User**: unsure what "t1", "t2" in the file names mean, so do not assume; asked about the jobs and the pipeline stage.
+- **Changed**: animal counts removed from `scripts/describe_run.py`, `README.md` and the run 3 results; `config/movie_conditions.csv` column `animal` renamed `name_code`. The description was regenerated; no measure changed.
+- **State**: no jobs running; every pipeline stage is finished for run 3. Next: commit (the user), then write-up.

@@ -1025,8 +1025,13 @@ class TestMito4DPipelineSuite(unittest.TestCase):
         write_tiff(norm_path, norm)
 
         calib = {"dx_um": 0.16, "dy_um": 0.16, "dz_um": 1.0, "dt_s": 11.7}
+        # Splits/merges are off in the pipeline config (out of scope since 2026-12-08): switch them on here.
+        cfg = json.loads(json.dumps(self.cfg))
+        tracker = cfg["stage5_tracking_and_mitolandscape"]["sparse_lap_tracker"]
+        self.assertFalse(tracker["allow_track_splitting"] or tracker["allow_track_merging"])
+        tracker.update(allow_track_splitting=True, allow_track_merging=True)
         n_tr, n_sp, n_ed, n_fiss, n_fuse = track_mod.run_sparse_lap_tracking(
-            lbl_path, norm_path, self.tmp_dir, "gap_split", self.cfg, calib
+            lbl_path, norm_path, self.tmp_dir, "gap_split", cfg, calib
         )
 
         # All 8 detections belong to 1 unified branched lineage tree with 1 gap-close and 1 fission!
@@ -1039,6 +1044,16 @@ class TestMito4DPipelineSuite(unittest.TestCase):
         root = xml_tree.getroot()
         self.assertIsNotNone(root.find(".//AllSpots"))
         self.assertIsNotNone(root.find(".//AllTracks"))
+
+        # Pipeline config (events off): the second daughter is a separate 3-spot branch, too short to keep,
+        # and the other 5 spots form one unbranched track.
+        n_tr, n_sp, _, n_fiss, n_fuse = track_mod.run_sparse_lap_tracking(
+            lbl_path, norm_path, self.tmp_dir, "no_events", self.cfg, calib
+        )
+        self.assertEqual((n_tr, n_sp, n_fiss, n_fuse), (1, 5, 0, 0))
+        with open(self.tmp_dir / "no_events_spots.csv", newline="") as f:
+            frames = [r["FRAME"] for r in csv.DictReader(f)]
+        self.assertEqual(len(frames), len(set(frames)), "one object per frame in an unbranched track")
 
     @unittest.skipUnless(HAVE_HPC_PACKAGES, HPC_SKIP_MSG)
     def test_06c_transient_flicker_events_removed(self):
@@ -1542,7 +1557,7 @@ class TestFullRunOrchestration(unittest.TestCase):
         h5 = p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="abc")
         self.assertEqual((h5[3], h5[4]), (h0[3], h0[4]))
         self.assertNotEqual(h5[5], h0[5])
-        cfg.write_text(text.replace("min_contrast_sigma: 3.0", "min_contrast_sigma: 2.0"), encoding="utf-8")
+        cfg.write_text(text.replace("min_contrast_sigma: 10.0", "min_contrast_sigma: 2.0"), encoding="utf-8")
         h3 = p.compute_stage_hashes(cfg, REPO_ROOT, movie, None, head="abc")
         self.assertTrue(all(h3[s] != h0[s] for s in (3, 4, 5)))
         cfg.write_text(text, encoding="utf-8")
@@ -1840,6 +1855,68 @@ class TestFullRunOrchestration(unittest.TestCase):
         self.assertIn("model refit from 1 canary task(s)", out.replace("\n# ", " "))
         self.assertIn("dropped: no longer in the queue", out)              # finished canary id not used as dep
         self.assertFalse(called.exists(), "sbatch must never be called in a dry run")
+
+    def test_09h_aggregate_edge_margin_flag(self):
+        """edge_margins: crop box minus padding, shifted back by each frame's drift, vs the raw image edge.
+        A central cell is OK, a cell drifted past the edge is LEAVES_FRAME_XY, a box clipped at the first
+        slice is AT_Z_END, and a missing drift table gives no flag (QC flag only, nothing excluded)."""
+        import aggregate_results as agg
+        inv = {"size_x": "200", "size_y": "100", "size_z": "30"}
+        calib = {"dx_um": 0.2, "dy_um": 0.2, "dz_um": 1.0}
+        # padding 5 um -> 25 px in XY, 2 um -> 2 slices in Z; the cell spans x 75-125, y 45-55, z 7-23
+        prov = {"calibration": calib, "stage3_preprocessing_metrics": {
+            "crop_origin_xyz_px": [50, 20, 5], "cropped_dimensions_xyz_px": [100, 60, 20]}}
+
+        def drift(name, rows):
+            p = self.tmp / name
+            p.write_text("timepoint,dx_px,dy_px,dz_px\n" + "".join(f"{t},{x},{y},{z}\n" for t, (x, y, z) in enumerate(rows)))
+            return p
+
+        still = drift("still.csv", [(0, 0, 0), (0, 0, 0)])
+        xy, z = agg.edge_margins(prov, inv, still)
+        self.assertAlmostEqual(xy, 9.0)                    # y: 45 px to the top edge = 9 um
+        self.assertAlmostEqual(z, 7.0)
+        self.assertEqual(agg.edge_flag(xy, z), "OK")
+        self.assertEqual(agg.edge_flag(xy, z, near_xy_um=10.0), "NEAR_EDGE_XY")
+
+        xy, z = agg.edge_margins(prov, inv, drift("out.csv", [(0, 0, 0), (80, 0, 0)]))   # raw x = 75 - 80
+        self.assertAlmostEqual(xy, -1.0)
+        self.assertEqual(agg.edge_flag(xy, z), "LEAVES_FRAME_XY")
+
+        clipped = {"calibration": calib, "stage3_preprocessing_metrics": {
+            "crop_origin_xyz_px": [50, 20, 0], "cropped_dimensions_xyz_px": [100, 60, 20]}}
+        xy, z = agg.edge_margins(clipped, inv, still)
+        self.assertEqual(z, 0.0)
+        self.assertEqual(agg.edge_flag(xy, z), "AT_Z_END")
+
+        self.assertEqual(agg.edge_margins(prov, inv, self.tmp / "missing.csv"), (None, None))
+        self.assertEqual(agg.edge_flag(None, None), "")
+
+    def test_09i_aggregate_drops_event_columns_and_reads_review(self):
+        """Cohort tables carry no fission/fusion columns or table; a hand-filled review CSV (mixed case, stray
+        spaces, missing last column, comma in a note) is read, and a mistyped verdict stops the run."""
+        import aggregate_results as agg
+        d = self.tmp / "m1"
+        d.mkdir()
+        (d / "m1_tracks.csv").write_text("TRACK_ID,NUMBER_SPOTS,NUMBER_SPLITS,NUMBER_MERGES\n0,5,0,0\n")
+        (d / "m1_process_0.5um_profile.csv").write_text("bin_index,fission_count,fusion_count\n0,0,0\n")
+        (d / "m1_remodeling_events.csv").write_text("event_type\nSPLIT_FISSION\n")
+        agg.concat_tables([{"movie_id": "m1", "cohort": "c", "protocol": "p", "mito_label": "MITO",
+                            "final_dir": str(d)}], self.tmp)
+        self.assertEqual((self.tmp / "all_tracks.csv").read_text().splitlines(),
+                         ["movie_id,cohort,protocol,mito_label,TRACK_ID,NUMBER_SPOTS", "m1,c,p,MITO,0,5"])
+        self.assertNotIn("fission", (self.tmp / "all_process_profiles.csv").read_text())
+        self.assertFalse((self.tmp / "all_remodeling_events.csv").exists())
+
+        head = "number,movie_id,segmentation (good/too many/too few),tracks (good/bad),events (real/not real/unsure),keep (y/n),notes\n"
+        rev = self.tmp / "review.csv"
+        rev.write_text(head + "1,a,good,good,real,y\n2,b, Too many, bad, Unsure, y, noisy, but usable\n3,c,good,good,unsure,n,\n")
+        got = agg.load_review(rev)
+        self.assertEqual([got[k]["main_set"] for k in "abc"], ["y", "n", "n"])
+        self.assertEqual((got["b"]["review_segmentation"], got["b"]["review_notes"]), ("too many", "noisy, but usable"))
+        rev.write_text(head + "1,a,goood,good,real,y,\n")
+        with self.assertRaises(SystemExit):
+            agg.load_review(rev)
 
 
 def ndimage_com(vol) -> Tuple[float, float, float]:

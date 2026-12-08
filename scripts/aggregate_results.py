@@ -10,14 +10,15 @@ Inputs
   and the stage-done markers in $MITO_SCRATCH_ROOT/<cohort>/<movie_id>/.
 
 Outputs (in --out-dir, default <run-dir>/results; also copied to $MITO_OUTPUT_ROOT/_runs/<run_id>/)
-  all_spots.csv, all_spots_profiled.csv, all_tracks.csv, all_edges.csv, all_remodeling_events.csv,
-  all_process_profiles.csv
+  all_spots.csv, all_spots_profiled.csv, all_tracks.csv, all_edges.csv, all_process_profiles.csv
       the per-movie CSVs concatenated, each row prefixed with movie_id, cohort, protocol, mito_label
       (protocol = acquisition calibration key 'dt<s>_dz<um>_dxy<um>', so movies recorded with the
-      same settings can be grouped).
+      same settings can be grouped). Fission/fusion is out of scope (2026-12-08): the event table is
+      not built and the event columns (EVENT_COLUMNS) are left out, so no 0 reads as a measurement.
   qc_dashboard.csv
       one row per movie: Stage 3 QC status, raw mito contrast (sigma), drift, SNR, objects per
-      frame, track / fission / fusion counts, stage-done marker times, sacct runtimes and peak memory.
+      frame, track counts, stage-done marker times, sacct runtimes and peak memory. With a manual
+      review CSV: the verdicts (review_*) and main_set (y = kept, segmentation and tracks both good).
   failures.csv
       every movie that did not finish Stage 5, with the reason (QC fail, task state, missing output).
   summary.json
@@ -47,10 +48,12 @@ TABLES = [
     ("all_spots_profiled.csv", "_snt_mitolandscape_tracks.csv"),
     ("all_tracks.csv", "_tracks.csv"),
     ("all_edges.csv", "_edges.csv"),
-    ("all_remodeling_events.csv", "_remodeling_events.csv"),
     ("all_process_profiles.csv", "_process_0.5um_profile.csv"),
 ]
 PREFIX_COLUMNS = ["movie_id", "cohort", "protocol", "mito_label"]
+# Fission/fusion columns of the per-movie CSVs, left out of the cohort tables (out of scope).
+EVENT_COLUMNS = {"NUMBER_SPLITS", "NUMBER_MERGES", "fission_count", "fusion_count"}
+REVIEW_COLUMNS = ("review_segmentation", "review_tracks", "review_keep", "review_notes", "main_set")
 PIPELINE_PHASES = ("canary", "stage3", "stage45", "overflow")
 
 
@@ -175,7 +178,7 @@ def concat_tables(movies: List[Dict[str, str]], out_dir: Path) -> Dict[str, int]
             with open(path, newline="", encoding="utf-8") as f:
                 header = next(csv.reader(f), [])
             for c in header:
-                if c not in columns and c not in PREFIX_COLUMNS:
+                if c not in columns and c not in PREFIX_COLUMNS and c not in EVENT_COLUMNS:
                     columns.append(c)
             sources.append((mv, path))
         n = 0
@@ -192,8 +195,80 @@ def concat_tables(movies: List[Dict[str, str]], out_dir: Path) -> Dict[str, int]
     return counts
 
 
+DEFAULT_CROP_PADDING_UM = (5.0, 2.0)   # Stage 3 auto_crop_3d padding_xy_um / padding_z_um defaults
+DEFAULT_NEAR_EDGE_XY_UM = 5.0
+
+
+def crop_padding_um(config_path: Optional[str]) -> Tuple[float, float]:
+    """(padding_xy_um, padding_z_um) of stage3_preprocessing.auto_crop_3d in the run's config."""
+    try:
+        block = plan.top_level_blocks(Path(config_path).read_text(encoding="utf-8")).get("stage3_preprocessing", "")
+        crop = plan.parse_simple_yaml(block.splitlines()).get("stage3_preprocessing", {}).get("auto_crop_3d", {})
+        return (float(crop.get("padding_xy_um", DEFAULT_CROP_PADDING_UM[0])),
+                float(crop.get("padding_z_um", DEFAULT_CROP_PADDING_UM[1])))
+    except (OSError, TypeError, ValueError, AttributeError):
+        return DEFAULT_CROP_PADDING_UM
+
+
+def edge_margins(prov: dict, inv: Dict[str, str], drift_csv: Path,
+                 pad_um: Tuple[float, float] = DEFAULT_CROP_PADDING_UM) -> Tuple[Optional[float], Optional[float]]:
+    """Closest approach (µm) of the analysed cell to the raw image edge over all frames: (XY, Z).
+
+    Negative = the cell extends past the edge (out of view) in some frame. QC flag only; nothing is excluded.
+    - Cell box = the Stage 3 crop box minus its padding (pixels as Stage 3 rounds them). A side clipped at
+      the image edge counts as touching it (the cell lies within one padding of that edge).
+    - Stage 3 registers frame t with ndimage.shift(+shift_t) (saved in _drift_shifts.csv), so a cell at
+      registered position p sat at raw position p - shift_t in frame t.
+    - Uses the bounding box, not the mask outline, so it is conservative for oblique cells.
+    Returns (None, None) when the crop box, the image size or the drift table is missing.
+    """
+    s3 = prov.get("stage3_preprocessing_metrics", {}) or {}
+    calib = prov.get("calibration", {}) or {}
+    try:
+        x0, y0, z0 = (int(v) for v in s3["crop_origin_xyz_px"])
+        w, h, d = (int(v) for v in s3["cropped_dimensions_xyz_px"])
+        size = {"x": int(inv["size_x"]), "y": int(inv["size_y"]), "z": int(inv["size_z"])}
+        dx, dy, dz = float(calib["dx_um"]), float(calib.get("dy_um") or calib["dx_um"]), float(calib["dz_um"])
+        with open(drift_csv, newline="", encoding="utf-8") as fh:
+            shifts = [(float(r["dx_px"]), float(r["dy_px"]), float(r["dz_px"])) for r in csv.DictReader(fh)]
+    except (KeyError, TypeError, ValueError, OSError):
+        return None, None
+    if not shifts:
+        return None, None
+    pad = {"x": max(2, round(pad_um[0] / dx)), "y": max(2, round(pad_um[0] / dy)), "z": max(1, round(pad_um[1] / dz))}
+
+    def cell_span(axis: str, lo: int, extent: int) -> Tuple[int, int]:
+        hi = lo + extent                                   # exclusive
+        return (0 if lo == 0 else lo + pad[axis]), (size[axis] if hi >= size[axis] else hi - pad[axis])
+
+    spans = {"x": cell_span("x", x0, w), "y": cell_span("y", y0, h), "z": cell_span("z", z0, d)}
+    um = {"x": dx, "y": dy, "z": dz}
+    best = {"x": float("inf"), "y": float("inf"), "z": float("inf")}
+    for sx, sy, sz in shifts:
+        for axis, s in (("x", sx), ("y", sy), ("z", sz)):
+            lo, hi = spans[axis]
+            best[axis] = min(best[axis], (lo - s) * um[axis], (size[axis] - (hi - s)) * um[axis])
+    return round(min(best["x"], best["y"]), 2), round(best["z"], 2)
+
+
+def edge_flag(xy_um: Optional[float], z_um: Optional[float], near_xy_um: float = DEFAULT_NEAR_EDGE_XY_UM) -> str:
+    """LEAVES_FRAME_XY (cell partly out of view in some frame) / NEAR_EDGE_XY / AT_Z_END, ';'-joined; OK; or ''."""
+    if xy_um is None or z_um is None:
+        return ""
+    flags = []
+    if xy_um < 0:
+        flags.append("LEAVES_FRAME_XY")
+    elif xy_um < near_xy_um:
+        flags.append("NEAR_EDGE_XY")
+    if z_um <= 0:
+        flags.append("AT_Z_END")
+    return ";".join(flags) or "OK"
+
+
 def build_dashboard_row(path: str, env: Dict[str, str], inv_by_rel: Dict[str, Dict[str, str]],
-                        sacct: Dict[Tuple[str, str], Dict[str, object]]) -> Dict[str, str]:
+                        sacct: Dict[Tuple[str, str], Dict[str, object]],
+                        pad_um: Tuple[float, float] = DEFAULT_CROP_PADDING_UM,
+                        near_xy_um: float = DEFAULT_NEAR_EDGE_XY_UM) -> Dict[str, str]:
     """One qc_dashboard.csv row for one movie."""
     mid = movie_id_of(path)
     cohort = Path(path).parent.name
@@ -226,13 +301,18 @@ def build_dashboard_row(path: str, env: Dict[str, str], inv_by_rel: Dict[str, Di
         "instance_engine": s4.get("instance_engine", ""),
         "mean_objects_per_frame": s4.get("mean_instances_per_frame", ""),
         "total_tracks": s5.get("total_tracks_filtered", ""),
-        "fission_events": s5.get("total_fission_events", ""),
-        "fusion_events": s5.get("total_fusion_events", ""),
+        "edge_margin_xy_um": "", "edge_margin_z_um": "", "edge_flag": "",
         "stage3_done": marker_time(work_dir / f"{mid}_stage3.done"),
         "stage4_done": marker_time(work_dir / f"{mid}_stage4.done"),
         "stage5_done": marker_time(work_dir / f"{mid}_stage5.done"),
         "final_dir": str(final_dir),
     }
+    drift_csv = next((p for p in (final_dir / f"{mid}_drift_shifts.csv", work_dir / f"{mid}_drift_shifts.csv")
+                      if p.exists()), final_dir / f"{mid}_drift_shifts.csv")
+    xy, z = edge_margins(prov, inv, drift_csv, pad_um)
+    if xy is not None:
+        row["edge_margin_xy_um"], row["edge_margin_z_um"] = f"{xy:.2f}", f"{z:.2f}"
+        row["edge_flag"] = edge_flag(xy, z, near_xy_um)
     for kind in ("stage3", "stage45"):
         rec = sacct.get((path, kind)) or {}
         row[f"{kind}_state"] = str(rec.get("state", ""))
@@ -275,8 +355,39 @@ def load_exclusions(path: Optional[Path]) -> Dict[str, str]:
             for r in csv.DictReader(lines) if (r.get("movie_id") or "").strip()}
 
 
+def load_review(path: Optional[Path]) -> Dict[str, Dict[str, str]]:
+    """
+    movie_id -> verdicts from a visual_check.csv filled in by hand (make_validation_panels.py writes the
+    blank one). Columns are found by the start of their name; case, stray spaces, missing trailing
+    columns and commas inside the note are tolerated. A verdict outside the allowed answers is an error.
+    """
+    if path is None or not path.exists():
+        return {}
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = [[c.strip() for c in r] for r in csv.reader(f) if any(c.strip() for c in r)]
+    header = [h.lower() for h in rows[0]]
+    col = {k: next(i for i, h in enumerate(header) if h.startswith(k))
+           for k in ("movie_id", "segmentation", "tracks", "keep", "notes")}
+    allowed = {"segmentation": {"good", "too many", "too few"}, "tracks": {"good", "bad"}, "keep": {"y", "n"}}
+    out: Dict[str, Dict[str, str]] = {}
+    for r in rows[1:]:
+        r = r + [""] * (len(header) - len(r))
+        v = {k: r[col[k]].lower() for k in allowed}
+        bad = {k: x for k, x in v.items() if x not in allowed[k]}
+        if bad or r[col["movie_id"]] in out:
+            raise SystemExit(f"[ERROR] {path}: movie {r[col['movie_id']]!r}: "
+                             + (f"unexpected verdict {bad}" if bad else "listed twice"))
+        good = v == {"segmentation": "good", "tracks": "good", "keep": "y"}
+        out[r[col["movie_id"]]] = {
+            "review_segmentation": v["segmentation"], "review_tracks": v["tracks"], "review_keep": v["keep"],
+            "review_notes": ", ".join(x for x in r[col["notes"]:] if x), "main_set": "y" if good else "n"}
+    return out
+
+
 def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None,
-                  persist: bool = True, exclusions_path: Optional[Path] = None) -> Dict[str, object]:
+                  persist: bool = True, exclusions_path: Optional[Path] = None,
+                  near_edge_xy_um: float = DEFAULT_NEAR_EDGE_XY_UM,
+                  review_path: Optional[Path] = None) -> Dict[str, object]:
     man = plan.Manifest(run_dir / "run_manifest.json")
     if not man.data["jobs"]:
         raise SystemExit(f"[ERROR] No executed jobs in {run_dir}/run_manifest.json")
@@ -287,7 +398,9 @@ def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None
     sacct = sacct_by_movie(man, sacct_text)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    rows = [build_dashboard_row(p, env, inv_by_rel, sacct) for p in collect_movies(man, raw_root)]
+    pad_um = crop_padding_um(man.data.get("config_path"))
+    rows = [build_dashboard_row(p, env, inv_by_rel, sacct, pad_um, near_edge_xy_um)
+            for p in collect_movies(man, raw_root)]
     if exclusions_path is None and (run_dir / "movie_exclusions.csv").exists():
         exclusions_path = run_dir / "movie_exclusions.csv"
     excl = load_exclusions(exclusions_path)
@@ -296,6 +409,17 @@ def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None
         print(f"[WARN] {len(unknown)} exclusion(s) match no movie of this run: {', '.join(unknown)}", file=sys.stderr)
     for r in rows:
         r["excluded"] = excl.get(r["movie_id"], "")
+    if review_path is None and (run_dir / "manual_review.csv").exists():
+        review_path = run_dir / "manual_review.csv"
+    review = load_review(review_path)
+    stray = sorted(set(review) - {r["movie_id"] for r in rows})
+    if stray:
+        print(f"[WARN] {len(stray)} reviewed movie(s) are not in this run: {', '.join(stray)}", file=sys.stderr)
+    if review:
+        for r in rows:
+            r.update(review.get(r["movie_id"], dict.fromkeys(REVIEW_COLUMNS, "")))
+            if r["excluded"] and r["main_set"]:
+                r["main_set"] = "n"
     with open(out_dir / "qc_dashboard.csv", "w", newline="", encoding="utf-8") as f:
         fields = list(rows[0].keys()) if rows else ["movie_id"]
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -338,11 +462,16 @@ def run_aggregate(run_dir: Path, out_dir: Path, sacct_text: Optional[str] = None
         "movies_excluded": len(excluded),
         "exclusions_file": str(exclusions_path) if excl else "",
         "excluded": {r["movie_id"]: r["excluded"] for r in excluded},
+        "review_file": str(review_path) if review else "",
+        "movies_main_set": sum(r["main_set"] == "y" for r in complete) if review else None,
         "failure_reasons": tally("reason", failures) if failures else {},
         "complete_by_cohort": tally("cohort", complete),
         "complete_by_protocol": tally("protocol", complete),
         "complete_by_tier": tally("analysis_tier", complete),
         "complete_by_cell_mask_source": tally("cell_mask_source", complete),
+        # QC flag only (nothing is excluded automatically): see edge_margins(). Exclusions go in movie_exclusions.csv.
+        "edge_flags_complete": tally("edge_flag", complete),
+        "edge_flag_rule": {"near_edge_xy_um": near_edge_xy_um, "crop_padding_um": list(pad_um)},
         "rows_per_table": counts,
         "model_refit": man.data.get("model_refit"),
     }
@@ -371,15 +500,22 @@ def main() -> int:
     parser.add_argument("--no-persist", action="store_true", help="do not copy results to $MITO_OUTPUT_ROOT/_runs/")
     parser.add_argument("--exclusions", type=Path, default=None,
                         help="CSV movie_id,reason[,kept_movie_id,evidence] (default: <run-dir>/movie_exclusions.csv if present)")
+    parser.add_argument("--review-csv", type=Path, default=None,
+                        help="hand-filled visual_check.csv (default: <run-dir>/manual_review.csv if present)")
+    parser.add_argument("--near-edge-xy-um", type=float, default=DEFAULT_NEAR_EDGE_XY_UM,
+                        help="edge_flag NEAR_EDGE_XY below this XY margin (default %(default)s um); QC flag only")
     args = parser.parse_args()
     run_dir = args.run_dir.resolve()
     out_dir = (args.out_dir or run_dir / "results").resolve()
     sacct_text = args.sacct_file.read_text() if args.sacct_file else None
-    s = run_aggregate(run_dir, out_dir, sacct_text, persist=not args.no_persist, exclusions_path=args.exclusions)
+    s = run_aggregate(run_dir, out_dir, sacct_text, persist=not args.no_persist, exclusions_path=args.exclusions,
+                      near_edge_xy_um=args.near_edge_xy_um, review_path=args.review_csv)
     print(f"Aggregated {s['movies_total']} movie(s): {s['movies_complete']} complete, {s['movies_failed']} failed, "
           f"{s['movies_excluded']} excluded -> {out_dir}")
     for reason, n in (s.get("failure_reasons") or {}).items():
         print(f"  {n:4d} x {reason}")
+    if s.get("edge_flags_complete"):
+        print("Edge flags (complete movies; QC only): " + ", ".join(f"{k} {v}" for k, v in s["edge_flags_complete"].items()))
     if s.get("persisted_to"):
         print(f"Copied to project storage: {s['persisted_to']}")
     return 0

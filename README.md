@@ -12,9 +12,10 @@ Image analysis pipeline for in vivo rapid 3D timelapse imaging of albino Xenopus
 | 3. Preprocess | SciClone, 1 core | Drift registration (background-subtracted phase correlation), cell mask (glow-subtracted Triangle), **raw-signal QC (exit 3 = no mito signal)**, haze removal then gating, depth gain from the cell channel, bleach matching, normalisation | `scripts/preprocess_4d_stack.py` |
 | 4A. Foreground | SciClone, 4 cores | ilastik Pixel Classification, headless → probability map; **exit 5 if it covers > 50% of the cell** (bad classifier) | `scripts/run_hybrid_segmentation.py` |
 | 4B. Instances | same job | Splits **touching mitochondria**: seeded 3D watershed (default) or Cellpose (`engine: cellpose`, GPU on hima) | same |
-| 5A. Tracking | same job | LAP linking, gap closing, fission/fusion with signal conservation + event persistence filter | `scripts/run_trackmate_sparse_lap.py` |
+| 5A. Tracking | same job | LAP linking and gap closing. Fission/fusion links are off (out of scope since 2026-12-08) | `scripts/run_trackmate_sparse_lap.py` |
 | 5B. Profiling | same job | Soma/process/endfoot compartments, internal geodesic distance, morphology, 0.5 µm profiles | `scripts/run_arbor_and_mitolandscape.py` |
-| Aggregate | 1 job | Cohort tables, QC dashboard, failure list | `scripts/aggregate_results.py` |
+| Aggregate | 1 job | Cohort tables, QC dashboard (with the manual review's verdicts), failure list | `scripts/aggregate_results.py` |
+| Describe | 1 job | Whole-set summary, figures and a small exploratory PGC1a section | `scripts/describe_run.py` |
 
 ## Running on SciClone
 
@@ -49,15 +50,18 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
 - `manuals/construct_filter_guide.md`: the filename filter, review CSV and overrides.
 - `manuals/ilastik_training_protocol.md`: training rules (in-cell Background!) and the pre-flight check (Step 7).
 - `DATA_EXCLUSIONS.md`: register of every exclusion (file / series / movie): what, why, evidence and where to look. Update it with each run's `movie_exclusions.csv`.
-- `manuals/future_task_representative_sample_validation.md`: the planned validation on a random sample of real data, including watershed vs Cellpose and fission/fusion validation.
+- `manuals/future_task_representative_sample_validation.md`: the planned validation on a random sample of real data, including watershed vs Cellpose (its fission/fusion part is out of scope since 2026-12-08).
 - QC and testing tools:
   - `scripts/qc_pipeline_outputs.py`: per-stage QC report.
   - `scripts/synthetic_benchmark.py`: ground-truth benchmark.
   - `scripts/check_ilastik_project.py`: `.ilp` pre-flight check.
   - `scripts/test_pipeline_suite.py`: 49 tests; run on a compute node (node-local TMPDIR).
-- Known limits (2026-11-24):
-  - Fission/fusion counts are over-called in crowded regions (synthetic: about 15 predicted vs 3 true per type), so treat them as upper bounds until validated.
-  - The only real test movie with signal so far is practice Series #39.
+- Known limits (2026-12-08):
+  - **Cell outline:** it is often not one whole cell. Of the 67 movies kept in run 3, the agent's reading of one frame each gives 23 whole cell, 21 part of a cell, 21 several cells, 2 unclear. Report per-cell measures (count, total volume, distance from the cell body) only where `config/movie_conditions.csv` says `whole_cell`.
+  - **Movement is an upper limit:** in the 25 main-set recordings with a frame interval of 20 s or less, the median distance is 0.32 µm after one frame and 0.59 µm after 60 s, so part of it may be position jitter.
+  - **Image quality changes size and movement:** the original and the sharpened copy of one recording (nos. 16 and 44) give 0.24 vs 0.69 µm³ and 1.31 vs 0.59 µm/min.
+  - **Crowded regions:** in long strings and cell bodies, outlines are cut differently from frame to frame, so tracks and lengths are less reliable there.
+  - **Fission/fusion** is out of scope: no counts are reported.
 
 ---
 
@@ -88,9 +92,11 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
     - keep **both** drivers, the bash/Slurm one and Snakemake, on separate branches and run them in parallel as cross-checks;
     - the **ilastik training sample is stratified by acquisition year** (method in `manuals/ilastik_training_protocol.md`);
     - delete the truncated extract and the Snakemake test root; exclude duplicates; keep `mito_norm` after runs;
-    - **multi-cell fields: analyse every cell separately, keep only cells that stay in view and well away from the frame edges (strict criteria)**;
+    - multi-cell fields: per-cell analysis was first requested, then **dropped as out of scope** (2026-12-04) in favour of an edge QC flag;
     - keep a register of every exclusion with its reason and the logs or records it came from (`DATA_EXCLUSIONS.md`).
   - Hand-sorting the REVIEW files is in progress.
+- **2026-12-08**: Reviewed all 73 completed run 2 movies by eye (`visual_check.csv`): 70 kept, 3 rejected. Cut fission/fusion from the project scope, because most events cannot be told apart by eye. Method, limits and results: `DATA_EXCLUSIONS.md`.
+- **2026-12-08 (decisions)**: skip Cellpose; exclude plasmid H d3 S46 and d5 S04 (edge rule applied consistently); keep no. 24 only if realignment makes it valid; the whole-set description is the main result and PGC1a a small exploratory section; approved finishing without redoing the cell outlines.
 
 ### Agent Modifications
 - **2026-11-10 10:13–10:20**:
@@ -365,3 +371,64 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
       - The header comment no longer claims the git HEAD is hashed.
     - **Playbook**: the human gate now uses a stratified sample and the protocol's Step 8 check (no `--cell-mask` for multi-stack projects) and Step 9 validation. The marker description no longer lists the git commit.
     - Tests **49/49 OK** (3 skipped), srun on bora.
+  - **Edge QC flag (2026-12-04, night)**:
+    - The user decided against per-cell analysis of multi-cell fields (out of scope).
+    - `aggregate_results.py` now adds `edge_margin_xy_um`, `edge_margin_z_um` and `edge_flag` to `qc_dashboard.csv`, and the counts to `summary.json`. The new option `--near-edge-xy-um` defaults to 5 µm. Nothing is excluded automatically.
+    - mito_run1 re-aggregated: 27 of 82 complete movies have the cell partly out of view in some frame (6 by more than 10 µm); 13 more are within 5 µm of the edge. The bounding-box flag agrees with the exact cell mask in 26/28 cases.
+    - Test 09h added; **50 run, all OK** (3 skipped).
+  - **Edge exclusions applied (user's threshold: cell out of view by > 1 µm)**:
+    - 18 movies were added to `<run1>/movie_exclusions.csv`, each decided on its exact cell mask (`<run1>/edge_mask_check.csv`). 3 bounding-box flags were overruled by the mask and kept.
+    - mito_run1 re-aggregated: **64 complete, 1 failed, 21 excluded**. Largest cohort losses: 2025 spring 7 → 3, jeb009con 5 → 2.
+    - Step 9 of the ilastik protocol keeps its 2 edge-excluded held-out canary movies (classifier test only). Verified: still 11 + 9 movies.
+    - Details and the per-movie list: `DATA_EXCLUSIONS.md`.
+  - **ilastik v4 (2026-12-04)**:
+    - Trained by the user on 9 of the 11 sample stacks: 2 were removed because the whole cell glows and no mitochondria are distinguishable.
+    - `bestman_mito_2d_v4.ilp`: sha256 `aa94700a…`, pre-flight READY.
+    - Step 9 validation `ilastik_v4_val` (20 movies, isolated) queued overnight: Stage 3 complete, Stages 4–5 → aggregate → `v3_vs_v4.csv` (jobs 770381–770383, 770401, 770402).
+    - `pipeline_config.yaml` still points to v3 until Step 9 passes.
+  - **REVIEW sort (2026-12-05, user + agent check)**:
+    - 11 coded plasmid H/I time-lapses (JR19 = pUAS-mlsEGFP) added as MITO in `manifests/review_decisions.csv`, each checked by the user in SlideBook (`manifests/review_manual_checks_2026-12-05.csv`).
+    - Plasmid F/G slides are static z-stacks; everything else in REVIEW is excluded with reasons in `DATA_EXCLUSIONS.md`.
+    - **Constructs resolved**: JEB008 = PGC1α-p2a-tagRFPt; JEB009 = tagRFPt control; JR19 = mlsEGFP. The jeb/jr19 green channel is mito, so the channel mapping was right.
+  - **Preprocessing audit (2026-12-06, agent; diagnostic only, no pipeline or config change)**:
+    - Independent literature review (Nellie, Mitometer, Mitochondria Analyzer, MiNA, ImageJ Subtract Background, Miura 2020, Segos 2024, CSBDeep normalization). Stage 3 was checked against it step by step.
+    - New diagnostic `qc_contrast_diag/preproc_sweep.py` (scr30, outside the repo):
+      - rebuilds Stage 3 from the raw OME-TIFF for sampled frames, using each movie's own drift, crop and mask;
+      - reproduces the real `mito_norm` exactly (r = 1.0);
+      - varies one step at a time; outputs PNG sheets and metrics.
+      - Results: `/sciclone/data10/jbusbin/mito_pipeline/preproc_sweep_2026-12-06/SWEEP_README.md`.
+    - Findings (corrected the same day after the 11-movie run and `check_claims.py`; the first version recommended four Stage 3 changes and v5):
+      - **No Stage 3 change is justified by the data.** The combined change scored worse than current Stage 3 in 10 of 11 movies (AUC), and a top-hat of r30 alone in 8 of 11.
+      - The bright spots the top-hat leaves around the Mar9th soma are mostly real: 36 of 41 are also bright in the raw image.
+      - **v3 covers 0 % of the voxels at the 50000 ceiling in all 8 movies checked; v4 covers 82–100 %.** v3 leaves out the brightest mitochondria.
+      - v4 does not fragment more than v3 in 29Oct2020 S26, and both over-call noise about equally.
+      - The two noise over-call movies have raw contrast 5.3σ and 8.3σ (the gate is 3σ).
+    - v3/v4 panels rebuilt with OpenCV: `ilastik_training/v4_validation_panels_2026-12-05/`.
+    - Neutral-slice v3/v4 panels (use these): `ilastik_training/v4_validation_panels_2026-12-06_neutral/`.
+    - Candidate-combination sweep on 11 movies: job 772722 → `preproc_sweep_2026-12-06_many/`.
+  - **v4 in production, full run 2 queued (2026-12-07)**:
+    - User decisions: classifier v4; raw-contrast gate 3 → 10σ (`pipeline_config.yaml`).
+    - 11 coded plasmid H/I movies extracted. `mito_run2_2026-12-07` submitted: 97 movies, Stages 3–5 → aggregate → panels (jobs 780825–780832). Scratch `mito_work_v4`, outputs `outputs_v4`; run 1's v3 results are untouched.
+    - New `scripts/make_validation_panels.py`: image sheets for checking segmentation, tracks and fission/fusion events by eye. Run 2's go to `/sciclone/data10/jbusbin/mito_pipeline/run2_visual_check/START_HERE.md`.
+    - **Caution:** in 24 sampled fission/fusion events (4 movies) the agent saw no clear split or merge. Treat event counts as unvalidated until checked by the user.
+  - **Full run 2 finished, manual review recorded (2026-12-08)**:
+    - `mito_run2_2026-12-07`: 73 of 97 movies complete, 3 stopped by the 10σ gate, 21 excluded.
+    - The user's review of all 73 is recorded in `DATA_EXCLUSIONS.md`. **Fission/fusion is out of scope: do not report event counts.**
+    - Found: split/merge links join separate tracks (19 % of tracks, holding 46 % of tracked objects). Fixed in run 3 (below).
+  - **Run 3: fission/fusion off, tracking redone, whole set described (2026-12-08)**:
+    - `mito_run3_2026-12-08`: Stage 5 rerun on run 2's segmentation, linked in. 97 movies: **67 kept, 27 excluded, 3 stopped by the 10σ gate.** Outputs `outputs_run3`; run 2 untouched.
+    - `pipeline_config.yaml`: `allow_track_splitting` and `allow_track_merging` false. `aggregate_results.py`: event table and columns dropped; `--review-csv` adds the review verdicts and `main_set` to `qc_dashboard.csv`. Tests 06 (updated) and 09i (new).
+    - New `config/movie_conditions.csv` (condition, outline, copies) and `scripts/describe_run.py`.
+    - Checks: objects per frame identical to run 2; tracks over the 73 reviewed movies 19,633 → 25,055; no split/merge links. Test suite: 51 run, 3 skipped, 1 error (05b: deleting a temp folder on NFS, known).
+    - **Results** (`/sciclone/data10/jbusbin/mito_pipeline/run3_results/`; one value per recording; main set = good segmentation and tracks, each recording once: 50 recordings. The number of animals is unknown: the meaning of "t1", "t2" in the file names is not known (user, 2026-12-08), so recordings may not be independent):
+
+      | Measure | Recordings | Median | Quartiles |
+      |---|---|---|---|
+      | Size (µm³) | 50 | 0.87 | 0.66–1.21 |
+      | Length (µm) | 50 | 1.68 | 1.26–2.16 |
+      | Small dots < 1 µm (%) | 50 | 29.5 | 20.1–39.6 |
+      | Moved in about 60 s, XY (µm) | 43 | 0.52 | 0.22–0.66 |
+      | Mitochondria per frame, whole cells only | 19 | 95 | 66–142 |
+
+      Medians are similar over all 65 kept recordings, with a 1 µm Z step only, and without the main-set movies whose other label is also green.
+    - **Exploratory PGC1a: no claim.** Knockdown (2 recordings) is smaller, shorter and moves more than its control (4), but all 4 controls show only part of a cell, and image quality alone can give this pattern. Adding the excluded H d5 S04 makes the two groups overlap in size (0.84 vs 0.81–1.25 µm³).

@@ -29,9 +29,11 @@ metadata_defaults:
 
 stage3_preprocessing:
   raw_signal_qc:
-    min_contrast_sigma: 3.0     # Raw mito channel: (in-cell P99.9 - background median) / per-frame noise SD.
+    min_contrast_sigma: 10.0    # Raw mito channel: (in-cell P99.9 - background median) / per-frame noise SD.
                                 # Below this the movie is FAIL_NO_SIGNAL and the Slurm job stops before Stage 4
                                 # (practice Series #20 ch1 measured ~0; override per run with MITO_IGNORE_QC=1).
+                                # 3 -> 10 on 2026-12-07 (user): the two noise movies (5.3, 8.3 sigma) gave > 1,000 false
+                                # objects/frame; the next movie up is 10.2 sigma with 60.
   drift_correction:
     enabled: true
     engine: "Fast4DReg"         # Pylvänäinen et al. (2023) J. Cell Sci. (4x-70x faster than Correct 3D drift)
@@ -99,7 +101,7 @@ stage3_preprocessing:
 stage4_hybrid_segmentation:
   stage4a_ilastik:
     enabled: true
-    project_file: "bestman_mito_2d_v3.ilp"  # v3 (2026-11-24): S39 frames 0/2/5, 2D features, 44% in-cell Background; v2 failed (99% of cell called mito)
+    project_file: "bestman_mito_2d_v4.ilp"  # v4 (2026-12-04): 9 stacks across 2019-2025, 2D features; chosen by the user 2026-12-07 (v3 left the brightest, clipped mitochondria unlabelled)
     export_source: "Probabilities"
     foreground_class_index: 0   # Channel 0 of exported probabilities = Mitochondria
     feature_mode: "2D_slices"   # Prevents 1.0 um Z-step blur across adjacent planes
@@ -157,9 +159,10 @@ stage5_tracking_and_mitolandscape:
     allow_gap_closing: true
     gap_closing_max_distance_um: 3.0
     max_frame_gap: 2
-    allow_track_splitting: true # Mitochondrial Fission
+    allow_track_splitting: false # Fission out of scope (user, 2026-12-08: not distinguishable by eye). When true, a
+                                # split link also joins separate tracks into one.
     splitting_max_distance_um: 2.0
-    allow_track_merging: true   # Mitochondrial Fusion
+    allow_track_merging: false  # Fusion out of scope (same decision)
     merging_max_distance_um: 2.0
     split_merge_max_intensity_ratio: 1.5 # Fission/fusion only if parent/(daughter1+daughter2) mito signal is in [1/1.5, 1.5]
     min_event_persistence_frames: 3      # Daughters/sources must persist >= N frames; split undone by a merge within N frames = flicker (removed).

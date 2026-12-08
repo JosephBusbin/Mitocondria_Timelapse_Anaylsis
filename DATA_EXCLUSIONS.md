@@ -30,9 +30,10 @@ Paths:
 | Movie | Duplicate copy, same pixels under a different name | 2 | content + lab logs | `<run1>/movie_exclusions.csv` |
 | Movie | Wrong target (mask chose an edge blob that drifts out of view) | 1 | investigation 2026-12-04 | `<run1>/movie_exclusions.csv` |
 | Movie | QC stop: no mitochondrial signal (raw contrast < 3 σ) | 1 | Stage 3 QC gate (exit 3) | `<run1>/results/failures.csv` |
-| Movie | **Analysed** | **82** | | `<run1>/results/qc_dashboard.csv` |
+| Movie | Cell out of view: the cell mask leaves the XY frame by > 1 µm in some frame | 18 | edge QC + exact-mask check; threshold chosen by the user 2026-12-04 | `<run1>/movie_exclusions.csv`, `<run1>/edge_mask_check.csv` |
+| Movie | **Analysed** | **64** | | `<run1>/results/qc_dashboard.csv` |
 
-REVIEW-labelled files (322) are not part of this set yet. They will be added after the user's manual sort (`<manifests>/review_decisions.csv`).
+REVIEW-labelled files (322 `.sld`) are not part of mito_run1. The user's manual sort (2026-12-05, below) adds **11 movies** for the next run via `<manifests>/review_decisions.csv`.
 
 ## File level
 
@@ -102,7 +103,7 @@ Found because the two movies of each pair gave identical Stage 3–5 metrics in 
   - `…_drift_shifts.csv`;
   - diagnostic images and metrics in `/sciclone/scr30/jbusbin/qc_contrast_diag/out/`;
   - PROMPT_LOG 2026-12-04.
-- **Future:** per-cell analysis of multi-cell fields, with strict in-view criteria, is planned (2026-12-04). This movie should be re-evaluated then.
+- **Update 2026-12-04:** per-cell analysis was dropped as out of scope. This movie would also fail the edge rule below: its cell mask leaves the frame by 20.7 µm.
 
 ### QC stop: no signal: 1
 `2021_feb25_MF12_UASmlsEGFP_47_D2__S06_feb25_MF012_UASmlsEGFP_T5_L_D2_-_1`
@@ -112,8 +113,159 @@ Found because the two movies of each pair gave identical Stage 3–5 metrics in 
   - the Stage 3 log `/sciclone/scr30/jbusbin/mito_logs/mito_run1_2026-12-02/mito_mito_run1_2026-12-02_stage3_M_c1_741899_38.out`;
   - the provenance `stage3_preprocessing_metrics.raw_mito_contrast`.
 
+**Gate raised to 10 σ (user, 2026-12-07). Takes effect in the next run; the mito_run1 counts above are unchanged.** It will also stop:
+- `Feb18th_P117_mlsEGFP_uasRFP_D4__S06…` (8.3 σ, 1,046 objects per frame with v3, 1,117 with v4);
+- `Feb26th_P117_mlsEGFP_uasRFP_D6_45__S02…` (5.3 σ; 1,112 and 1,372). The user also judged it by eye as mostly noise and false positives.
+
+On the mito_run1 set this leaves 62 analysed movies.
+
+### Cell out of view (edge QC): 18
+Decided 2026-12-04:
+- Multi-cell fields are **not** split into separate cells; that is out of scope.
+- Instead, every movie gets an edge QC flag, and the user chose the rule: **exclude a movie when its analysed cell is out of the XY frame by more than 1 µm in any frame**.
+- Why: mitochondria in the part of the cell that is out of view are not seen, so tracks are cut and counts per cell are biased.
+- Why 1 µm: Stage 3's cell mask is slightly enlarged around the cell, so a graze below 1 µm is mostly that margin touching the edge.
+
+**How it was measured (reproduce):**
+1. `aggregate_results.py` writes `edge_margin_xy_um`, `edge_margin_z_um` and `edge_flag` to `qc_dashboard.csv`.
+   - Method: the Stage 3 crop box minus its padding (`auto_crop_3d.padding_*`); a side clipped at the image edge counts as touching it.
+   - Each frame's shift from `<movie>_drift_shifts.csv` is applied (raw = registered − shift).
+   - Distances are to the image edge (size from the scan inventory). Negative = out of view.
+   - Flags: `LEAVES_FRAME_XY` (< 0), `NEAR_EDGE_XY` (0–5 µm, `--near-edge-xy-um`), `AT_Z_END` (cell reaches the first or last slice).
+2. The bounding box can only overstate how far a cell leaves the frame. Every flagged movie was therefore re-measured on the exact cell mask (`<movie>_cell_mask.tif` + drift) by `/sciclone/scr30/jbusbin/qc_contrast_diag/mask_edge_check.py`. Output: `<run1>/edge_mask_check.csv` (`box_margin_xy_um`, `mask_margin_xy_um`, `frame0_mask_to_edge_um`).
+3. A movie is excluded when **both** margins are below −1 µm.
+
+**Excluded** (sorted by how far the cell leaves the frame; "touching" = the cell is already at the edge in frame 0, so the field cuts the cell from the start):
+
+| # | Movie | Cohort | Out of view by (µm) | At frame 0 (µm from edge) | Max drift (µm) |
+|---|---|---|---|---|---|
+| 1 | `2021_jul05_mf12_mlsEGFP_5dpe_d1__S13_d1_2021_jul05-MF12_mlsE` | 2021summer_JEB | 58.22 | touching | 58.3 |
+| 2 | `Mar1st_P117_mlsEGFP_uasRFP_D3_47__S06_Mar1st_P117_mlsEGFP_ua` | 2020Spring | 18.94 | 1.84 | 60.6 |
+| 3 | `29October2020_MF12-JR19_S44_D3__S07_29Oct2020_MF12_JR19_d3_s` | 2020FALL | 14.36 | touching | 17.1 |
+| 4 | `26mar2025_73297-54282__S23_26mar2025_73297-54282_t5l` | 2025 spring | 14.20 | touching | 27.0 |
+| 5 | `18dec2021_jeb08-21_jr19_d3__S12_d3_18dec2021_jeb08-21_jr19_t` | 2021Fall | 13.58 | 3.12 | 17.0 |
+| 6 | `2021_feb25_MF12_UASmlsEGFP_47_D1__S28_feb25_MF12_UASmlsEGFP_` | 2021SPRING | 13.46 | 18.56 | 50.2 |
+| 7 | `Feb25th_P117_mlsEGFP_uasRFP_D1_49__S13_p117_uasRFP_mlsEGFP_T` | 2020Spring | 8.32 | 16.73 | 25.9 |
+| 8 | `Mar10_P117_mlsEGFP_uasRFP_D1_45__S04_Mar10_P117_mlsEGFP_uasR` | 2020Spring | 7.96 | 2.02 | 16.1 |
+| 9 | `Mar1st_P117_mlsEGFP_uasRFP_D3_47__S04_Mar1st_P117_mlsEGFP_ua` | 2020Spring | 7.25 | 13.60 | 28.3 |
+| 10 | `2021jul05_jeb009-uasmlsEGFPfront_d2__S27_d2_2021jul05_jeb009` | 2021summer_JEB | 7.04 | touching | 16.9 |
+| 11 | `18dec2021_jeb09_jr19_T1L_d1-3 (2)__S25_d3_18dec2021_jeb09_jr` | jeb009con | 6.28 | 1.10 | 13.8 |
+| 12 | `02apr2025_73297-54282-t4-6d1__S09_02apr2025_73297-54282_t4l_` | 2025 spring | 5.08 | touching | 6.3 |
+| 13 | `20201_feb21_ALR03_UASmlsEGFP_MON9__S02_Feb_21_ALR03_UASmlsEG` | 2021SPRING | 3.84 | touching | 20.8 |
+| 14 | `18dec2021_jeb09_jr19_T1L_d1-3 (2)__S23_d3_18dec2021_jeb09_jr` | jeb009con | 3.82 | touching | 6.8 |
+| 15 | `02apr2025_73297-54282-t2d1__S12_02apr2025_73297-54282_t2r_-_` | 2025 spring | 3.41 | touching | 7.1 |
+| 16 | `26mar2025_73297-54282__S09_26mar2025_73297-54282_t2r_-_2` | 2025 spring | 2.85 | touching | 11.5 |
+| 17 | `Feb18th_P117_mlsEGFP_uasRFP_D7__S06_P117_uasRFP_mlsEGFP_T2D7` | 2020Spring | 2.48 | touching | 4.6 |
+| 18 | `18dec2021_jeb09_jr19_T1L_d1-3 (2)__S32_d3_18dec2021_jeb09_jr` | jeb009con | 1.39 | touching | 4.8 |
+
+**Kept although the bounding box said < −1 µm** (the exact mask is inside the frame or within 1 µm):
+  - `Feb18th_P117_mlsEGFP_uasRFP_D6__S08_P117_uasRFP_mlsEGFP_T2D6`: box -2.74 µm, mask 0.93 µm
+  - `26mar2025_73297-54282__S20_26mar2025_73297-54282_t4l_-_1`: box -2.17 µm, mask 1.59 µm
+  - `2021jul05_jeb009-uasmlsEGFPfront_d1__S40_d1_2021jul05_jeb009`: box -4.77 µm, mask -0.35 µm
+
+**Not used for exclusion:** `AT_Z_END` (68 of the 82 previously complete movies). The z-stacks were framed on the cell, so it is informational only.
+
+**Effect per cohort:** the largest losses are `2025 spring` (7 → 3) and `jeb009con` (5 → 2). Every cohort keeps at least one movie.
+
+**Not affected:**
+- the ilastik v4 training sample (no stack comes from an excluded movie);
+- the Step 9 classifier validation, which keeps its two edge-excluded held-out canary movies on purpose.
+
+## REVIEW files: manual sort (2026-12-05)
+The name filter labelled 4,445 files REVIEW (no plasmid ID or mito keyword it could resolve); 322 of them are `.sld` slides, all transferred. The user went through `<manifests>/lab_pc_filter_results_2026-12-01/mito_review.csv` (row numbers below = data rows, header not counted). The agent then checked each decision against the scan of the REVIEW slides (`<run1>/scan/merged/sld_4d_inventory.csv`, `mito_label = REVIEW`, `analysis_tier` = full/short).
+
+**Included (11 movies; label MITO in `<manifests>/review_decisions.csv`):**
+- **Coded plasmid H and I, `_SLD DATA FOLDERs_/2021Fall/27oct2021_Plasmid{H,I}_d3/_d5/_d6.sld`** (+ the identical `PlasmidH_d3resave`), 11 unique 4D series.
+- **Construct:** both groups carry JR19 = pUAS-mlsEGFP (mito). From the lab's `2021Fall/coded File names.txt`:
+  - H = pgc1a MO + JEB009 + JR19;
+  - I = conMO + JEB009 + conMOpp + JR19.
+  - Plasmid IDs come from `Plasmid_Primer_List_Bestman_Lab.csv`.
+- **Why they were REVIEW:** the names carry only the code letter, never a plasmid ID.
+- **How they were found:** the user's first pass put rows 1171–1179 under "not of interest". The data check found qualifying 4D series there.
+- **Decision:** the user then checked every series in SlideBook. All are mitochondria, adequate or better (`d5…PlasmidH_t1r - 1` a little blurry but acceptable). Per-series verdicts and condition codes are in `<manifests>/review_manual_checks_2026-12-05.csv`.
+- `d3_27oct2021_PlasmidH_t3rN tl` has T = 6 (short tier).
+
+**Labelled MITO but no usable movie:**
+- **Coded plasmid F and G, `_SLD DATA FOLDERs_/Cells arranged in SLD folders/plasmid{F,G}_e23jul_24jul2021_*.sld`** (rows 3096–3102):
+  - mitochondria (F = pgc1a+: JEB008 + JR19; G = control: JEB009 + JR19), but day 1–3 **static z-stacks**, out of scope.
+- **`d3_27oct2021_PlasmidI_t2r_TL.sld`** (row 3095): its only time-lapse duplicates `27oct2021_PlasmidI_d3` series 14.
+
+**Excluded by the user's sort (not mitochondria, or not what this project needs):**
+
+| Rows | Content | Reason (user) | Qualifying 4D series (scan) |
+|---|---|---|---|
+| 1–94 | `2018FALL_3i image files/2018-image analysis` exports | not what we are looking for | 0 |
+| 95–212 | `2018summer_3i image files` (pgc1a MO slides) | maybe mito, but > 4 cells per field | 3 in 2 slides. Not taken: multi-cell fields fail the edge QC |
+| 213–230 | pgc1a slides (`2019_24July_pgc1aMO_D1`, `22Oct2021_pgc1aEXP`, `2021summer_PGC1a_RTC/*`, `2022spring/…pgc1a…`) | nothing good | 0 |
+| 231–630 | `2023_ImageAnalysis/…/Vector Analysis` exports | not of interest | 0 (no slides) |
+| 631–3094, 3103–3519, 3558–4154, 4198–4445 | other material | not of interest | 61 in 40 slides, outside the H/I slides: GCaMP, GOLT golgi, zebrafish, IB4, Hoechst, yeast, slime, "AXON", photoactivatable tests. `MON_22october2021.sld` (2 series) and 2019summer `2019_jun28_d1` / `2019_june25_1-1` are of unknown construct and not taken |
+| 3520–3557 | `radial process-update/SNT summer 2021` exports | mito but not 4D | 0 (TIFF exports) |
+| 4155–4197 | `Maggie '~'/…` (former student) | not the files we want; likely re-exports of `_SLD DATA FOLDERs_` | 0 |
+
+User rule (2026-12-05): REVIEW acceptances are restricted to `_SLD DATA FOLDERs_`.
+
+## Manual review of every mito_run2 movie (user, 2026-12-08)
+`<run2>` = `/sciclone/scr30/jbusbin/mito_runs/mito_run2_2026-12-07`. Run 2 has 97 movies: 73 complete, 3 stopped by the 10 σ gate, 21 excluded (run 1's list).
+
+**All 73 complete movies were reviewed by eye by the user.** A repeat at this scale is not planned (user: not enough project time left).
+
+**How it was done**
+- **Record:** `/sciclone/data10/jbusbin/mito_pipeline/run2_visual_check/visual_check.csv` (one row per movie, sha256 `d7265714…`, finished 2026-12-08 10:50). Images and reading guide: `START_HERE.md` in the same folder, made by `scripts/make_validation_panels.py`.
+- **Images per movie:**
+  - segmentation: first and last frame, brightest Z-slice, v3 and v4 outlines, v4 probability map;
+  - tracks: view from above at up to four time points;
+  - events: up to 3 fissions and 3 fusions, evenly spaced through the movie's event list. Two movies (nos. 4 and 51) have no detected events, so no event image.
+- **Verdicts per movie:** segmentation (good / too many / too few), tracks (good / bad), events (real / not real / unsure), keep (y / n), free-text notes.
+- **Limits:** one reviewer, one pass; file names, object counts and the v3 comparison were visible (not blinded); still images, not the full movies; each verdict covers a whole movie, not single events.
+
+**Result (73 movies)**
+
+| Question | Verdicts |
+|---|---|
+| Segmentation | 56 good, 15 too many, 2 too few |
+| Tracks | 63 good, 10 bad |
+| Events | 19 real, 21 not real, 33 unsure |
+| Keep | 70 yes, 3 no |
+
+54 movies are good on both segmentation and tracks; all 54 are kept.
+
+**Excluded by the review: 3** (decided by the user; applied in run 3, below)
+
+| No. | Movie | Reviewer's reason |
+|---|---|---|
+| 12 | `Feb26th_P117_mlsEGFP_uasRFP_D3_45_b__S02_P117_uasRFP_mlsEGFP_T7LT_Feb26th_45yl` | exceptionally bad; only 3–4 possible mitochondria |
+| 13 | `26mar2025_73297-54282__S15_26mar2025_73297-54282_t4r_-_1` | too many objects, bad tracks, events not real |
+| 60 | `02apr2025_73297-54282-t1d1__S10_02apr2025_73297-54282_t1R_-_6` | a lot of noise; very hard to distinguish |
+
+No. 12 is also the kept copy of a duplicate pair, so that recording now leaves the analysis entirely.
+
+**Fission and fusion are out of scope (user, 2026-12-08).** Image detail is not enough to tell most events by eye, so no detector, Cellpose included, can be checked against them. Do not report run 2's event counts (3,613 fissions, 3,454 fusions).
+
+**Edge rule, run 2 (exact cell mask, 2026-12-08; user: exclude both, applied in run 3):** two movies marked keep = y break the > 1 µm rule: `27oct2021_PlasmidH_d3__S46` (15.65 µm, 5 of 6 frames) and `27oct2021_PlasmidH_d5__S04` (1.44 µm, 1 of 10 frames). `27oct2021_PlasmidI_d3__S14` passes (its mask stays inside). Script: `/sciclone/scr30/jbusbin/qc_contrast_diag/mask_edge_check_run2.py`.
+
+## mito_run3: exclusions applied (2026-12-08)
+`<run3>` = `/sciclone/scr30/jbusbin/mito_runs/mito_run3_2026-12-08`. Same 97 movies and segmentation as run 2: **67 kept, 27 excluded, 3 stopped by the 10 σ gate.** The full list is `<run3>/movie_exclusions.csv`: run 1's 21 plus these 6.
+
+| No. | Movie | Reason | Decided by |
+|---|---|---|---|
+| 12, 13, 60 | the 3 review rejects above | manual review | user |
+| 7 | `27oct2021_PlasmidH_d3__S46` | cell out of view by 15.65 µm | user (edge rule) |
+| 8 | `27oct2021_PlasmidH_d5__S04` | cell out of view by 1.44 µm, last frame only | user (edge rule, for consistency) |
+| 24 | `18dec2021_jeb09_jr19_T1L_d1-3 (2)__S31` (auto aligned) | wrong target | agent, on the user's condition below |
+
+**No. 24** is a realigned copy of S25, which the edge rule already excludes (r = 1.0). The user hoped realignment would bring it within the rule. It does (0 µm out of view), but the outline holds only a hazy blob and none of the bright mitochondria. Image: `/sciclone/scr30/jbusbin/qc_contrast_diag/run3_checks/no24.png`.
+
+**Copies (kept in the run, counted once in the summaries):** 16 is the same recording as 44, and 32 the same as 30; 44 and 30 count. 26 and 34 are probably one recording (r 0.74–0.84), but different cells are outlined, so both count. This leaves **65 recordings kept, 50 in the main set.**
+
+**Not excluded, only marked:** what each outline holds (whole cell, part, several) and other labels that are also green (nos. 36, 47, 55, 62, 73) are in `config/movie_conditions.csv`. The outline labels are the agent's reading of one frame per movie, not the user's review. Images: `run3_checks/targets_1.png` to `targets_5.png`.
+
 ## Lab-noted problems (checked, nothing excluded)
 The F:-drive notes flag `2018FALL…/Nov17_EA/TubeB was scrapped` and `2021SPRING/BB_2021/coded files/groupC` ("3a bad fish orientation, 3b saving problem"). None of the run's movies come from those slides (checked 2026-12-04 against `<run1>/movie_list_dedup.txt`). Source: `<manifests>/lab_records_index_2026-12-02/FINDINGS.md`.
 
 ## Change history
 - 2026-12-04: register created; it covers `mito_run1_2026-12-02` (MITO set).
+- 2026-12-04: added the edge QC flag (no per-cell analysis); 18 movies excluded as cell out of view by > 1 µm (user's threshold); 64 analysed.
+- 2026-12-07: raw-contrast gate raised from 3 σ to 10 σ for the next run (user); it stops 2 more movies.
+- 2026-12-05: REVIEW manual sort recorded; 11 coded plasmid H/I movies included (user-checked), the rest excluded with reasons.
+- 2026-12-08: run 2 outcome and the user's manual review of all 73 complete movies recorded; 3 movies to exclude; fission/fusion out of scope.
+- 2026-12-08: run 3; 6 more movies excluded (3 review rejects, 2 plasmid H, no. 24); copies counted once.
