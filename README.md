@@ -54,11 +54,15 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
 - QC and testing tools:
   - `scripts/qc_pipeline_outputs.py`: per-stage QC report.
   - `scripts/synthetic_benchmark.py`: ground-truth benchmark.
+  - `scripts/plot_time_series.py`: kymograph and per-frame measures of one recording.
+  - `scripts/make_cell_body_check.py`: images for checking the detected cell body, where every MitoLandscape distance starts.
   - `scripts/check_ilastik_project.py`: `.ilp` pre-flight check.
   - `scripts/test_pipeline_suite.py`: 49 tests; run on a compute node (node-local TMPDIR).
 - Known limits (2026-12-08):
-  - **Cell outline:** it is often not one whole cell. Of the 67 movies kept in run 3, the agent's reading of one frame each gives 23 whole cell, 21 part of a cell, 21 several cells, 2 unclear. Report per-cell measures (count, total volume, distance from the cell body) only where `config/movie_conditions.csv` says `whole_cell`.
+  - **Cell outline:** it is often not one whole cell. Of the 67 movies kept in run 3, the agent's reading of one frame each gives 22 whole cell, 21 part of a cell, 22 several cells, 2 unclear (no. 70 changed to several cells by the user). Report per-cell measures (count, total volume, distance from the cell body) only where `config/movie_conditions.csv` says `whole_cell`.
   - **Movement is an upper limit:** in the 25 main-set recordings with a frame interval of 20 s or less, the median distance is 0.32 µm after one frame and 0.59 µm after 60 s, so part of it may be position jitter.
+  - **Alignment jumps inflate movement:** where the drift correction jumps in some frames (27 of the 50 main-set recordings), the median distance moved is 0.64 µm per minute, against 0.32 µm in the rest. Report movement only from recordings with `alignment_jumps` = 0 in `per_movie.csv`.
+  - **Repeated cells:** some recordings show the same cell (38, 41 and 45; 33 and 43; others were not checked).
   - **Image quality changes size and movement:** the original and the sharpened copy of one recording (nos. 16 and 44) give 0.24 vs 0.69 µm³ and 1.31 vs 0.59 µm/min.
   - **Crowded regions:** in long strings and cell bodies, outlines are cut differently from frame to frame, so tracks and lengths are less reliable there.
   - **Fission/fusion** is out of scope: no counts are reported.
@@ -427,8 +431,11 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
       | Size (µm³) | 50 | 0.87 | 0.66–1.21 |
       | Length (µm) | 50 | 1.68 | 1.26–2.16 |
       | Small dots < 1 µm (%) | 50 | 29.5 | 20.1–39.6 |
-      | Moved in about 60 s, XY (µm) | 43 | 0.52 | 0.22–0.66 |
-      | Mitochondria per frame, whole cells only | 19 | 95 | 66–142 |
+      | Moved in about 60 s, XY (µm), steady alignment only | 22 | 0.32 | 0.21–0.55 |
+      | Mitochondria per frame, one value per whole cell | 15 | 95 | 66–132 |
 
       Medians are similar over all 65 kept recordings, with a 1 µm Z step only, and without the main-set movies whose other label is also green.
     - **Exploratory PGC1a: no claim.** Knockdown (2 recordings) is smaller, shorter and moves more than its control (4), but all 4 controls show only part of a cell, and image quality alone can give this pattern. Adding the excluded H d5 S04 makes the two groups overlap in size (0.84 vs 0.81–1.25 µm³).
+  - **MitoLandscape check (2026-12-08)**: new `scripts/make_cell_body_check.py` draws the detected cell body of the 19 whole-cell main-set recordings: `/sciclone/data10/jbusbin/mito_pipeline/run3_results/cell_body_check/START_HERE.md`. **User's verdicts:** right in 15, too big in 38 and 45, wrong in 56, and 70 is two cells (recorded in `config/movie_conditions.csv`). The return of results to the lab (Phase 6) is planned for later (user).
+    - **Results (14 cells, one value per cell):** a median of 24 % of mitochondria are inside the cell body (quartiles 16–40 %), and the typical distance from it is 20 µm (2–55 µm). Moving mitochondria show no preferred direction (52 % away, 10 cells). Figure: `run3_results/mitolandscape.png`.
+  - **Time series, one example (2026-12-08)**: new `scripts/plot_time_series.py`; figure `run3_results/time_series/time_series_57.png`. In no. 57, mitochondria travel up the process during the first 6 min while others stay put, so this is not drift. Number, length and movement show no clear trend over 24 min. The recording is cut at 24 min, because the drift correction fails after that.

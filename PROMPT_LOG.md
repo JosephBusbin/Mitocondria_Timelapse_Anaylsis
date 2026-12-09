@@ -1352,3 +1352,33 @@ This file serves as persistent local memory for AI agents operating in this repo
 - **User**: unsure what "t1", "t2" in the file names mean, so do not assume; asked about the jobs and the pipeline stage.
 - **Changed**: animal counts removed from `scripts/describe_run.py`, `README.md` and the run 3 results; `config/movie_conditions.csv` column `animal` renamed `name_code`. The description was regenerated; no measure changed.
 - **State**: no jobs running; every pipeline stage is finished for run 3. Next: commit (the user), then write-up.
+
+## 2026-12-08 (evening), Claude Opus 5.5, session c452e753: correction, the project is not yet at the write-up
+- **User**: surprised that the write-up was called the next step; asked about "Mitomap" (read as MitoLandscape; "Mitomap" is in no project file) and for the original outline against the present state.
+- **Correction to the entry above**: Phases 1-4 and tracking (5A) are done. **Phase 5B (MitoLandscape) ran but was neither checked by eye nor, apart from the cell-body distance, reported. Phase 6 (return results to the lab) is not started.** A write-up is not part of the original plan.
+- **Checked (read-only)**:
+  - The published MitoLandscape code is cloned but never run; `run_arbor_and_mitolandscape.py` is our own version of its method.
+  - 63 of the 67 kept movies take the cell outline from the mitochondria channel, so occupancy (%) there is not a share of the real cytoplasm.
+  - Apical/basal is assigned by whether a process lies above or below the cell body in the image. Both labels occur in 2 of 67 movies: not usable. "Endfoot" is the farthest 15 % of the arbor.
+  - The Strahler branch order is computed but not stored per mitochondrion.
+- **Next**: the user to decide on a small MitoLandscape check. Code and results unchanged.
+
+## 2026-12-08 (evening, 2), Claude Opus 5.5, session c452e753: cell-body images for the MitoLandscape check
+- **User**: make the 19 images. Phase 6 stays planned, for later. After MitoLandscape, perhaps a very minimal time-series analysis (asked whether MitoLandscape already does this), then cleaning up and the write-up.
+- **Done**: new `scripts/make_cell_body_check.py`, job 782316 (`<run3>/cell_body_check.sbatch`) -> `/sciclone/data10/jbusbin/mito_pipeline/run3_results/cell_body_check/` (`START_HERE.md`, `cell_body_check.csv`, `images/`). The redrawn distances match the stored ones in all 19.
+- **Agent's reading (not the user's verdict)**: on the real cell body in all 19; too big in 38, 45 and 56 (covers much of the shaft). No. 70 may be two cells joined. 38, 41 and 45 look like one cell, as do 33 and 43, so the 19 recordings show fewer cells.
+- **Time series**: MitoLandscape does not cover it. Our version gives each mitochondrion's position and movement between frames, but nothing on change over the movie; the 0.5 um profiles are averaged over time.
+- **Next**: the user's verdicts, then report distance and direction of movement where the cell body is right; then decide on the minimal time series.
+
+## 2026-12-08 (night), Claude Opus 5.5, session c452e753: MitoLandscape results and an example time series
+- **User**: cell bodies look great overall; leave out 38, 45 (fine tubes close together make the outline big) and 56 (incorrect); 70 is two cells; 38/41/45 are one cell, and 33/43 alike. Try one option for a minimal time series on an example; add it during the write-up if it looks good, else leave it out. "please not to include some of the images we have gone through in the write up" (meant "note to include"; confirmed).
+- **Done**: verdicts in `config/movie_conditions.csv` (new columns `cell_body`, `same_cell`; no. 70 outline -> several_cells) and `cell_body_check.csv`; `describe_run.py`: position measures only where the cell body is right, one value per cell, `mitolandscape.png`, `alignment_jumps`; new `scripts/plot_time_series.py`. Jobs 783695, 784337, 784375 (`<run3>/mitolandscape_timeseries.sbatch`). Earlier per-movie values unchanged.
+- **Found**: the drift correction jumps in some frames of 27 of the 50 main-set recordings; those give twice the movement (0.64 vs 0.32 um/min). The jump rule was set before comparing movement. Movement is now reported from the 22 steady recordings with a suitable frame interval.
+- **Example**: no. 57 was chosen by rule (most frames of the 15 confirmed) before any trend was seen; its first version showed +40 % length, which came from failed alignment after about 25 min (`qc_contrast_diag/run3_checks/look57.png`), so it is cut at 24 min. No. 67 was also tried: the kymograph does not suit a highly branched cell (distances jump where branches touch).
+- **Images proposed for the write-up** (in `/sciclone/data10/jbusbin/mito_pipeline/`; lab data, so ask before making any public):
+  - segmentation: `run2_visual_check/segmentation/`, no. 22 (Mar1st D1 S04; the user: "looks good under V4");
+  - tracks: `run3_results/track_examples/P117_mlsEGFP_uasRFP_D6__S08_run3_after.png`; limits: `MF12_UASmlsEGFP_47_D1__S22_run3_after.png`;
+  - MitoLandscape: `run3_results/cell_body_check/images/22.png` and `run3_results/mitolandscape.png`;
+  - results: `run3_results/whole_set.png`; time series: `run3_results/time_series/time_series_57.png`.
+- **User (same evening)**: yes to the time-series figure and to images in the write-up; also include "Where mitochondria sit along the cell" (`mitolandscape.png`). Commit, and start the cleanup.
+- **Next**: cleanup, then the write-up.
