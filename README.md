@@ -5,6 +5,10 @@ Image analysis pipeline for in vivo rapid 3D timelapse imaging of albino Xenopus
 
 ## Pipeline at a glance
 
+![The pipeline step by step: each step's software and files (left) and the same frame of one recording after that step (right)](docs/images/pipeline_graphic.png)
+
+*One frame of one 2020 recording (run 3 no. 22) after every step. Published with the lab's approval as a demonstration; all other lab images stay private.*
+
 | Stage | Where | What it does | Script |
 |---|---|---|---|
 | 0. Construct filter | lab PC / SciClone | Classifies files by name (`mls`, lab plasmid IDs, common mito markers) → `MITO` / `MITO_PHOTOACTIVATABLE` / `NOT_MITO` / `REVIEW`, with mito colour | `scripts/construct_classifier.py` |
@@ -442,6 +446,7 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
     - **Results (14 cells, one value per cell):** a median of 24 % of mitochondria are inside the cell body (quartiles 16–40 %), and the typical distance from it is 20 µm (2–55 µm). Moving mitochondria show no preferred direction (52 % away, 10 cells). Figure: `run3_results/mitolandscape.png`.
   - **Time series, one example (2026-12-08)**: new `scripts/plot_time_series.py`; figure `run3_results/time_series/time_series_57.png`. In no. 57, mitochondria travel up the process during the first 6 min while others stay put, so this is not drift. Number, length and movement show no clear trend over 24 min. The recording is cut at 24 min, because the drift correction fails after that.
   - **Cleanup, backup first (2026-12-08)**: run folders, job scripts, logs, checks, run 3's label files and a bundle of all git branches copied from scratch to `/sciclone/data10/jbusbin/mito_pipeline/run_records/`. Nothing deleted.
+  - **Pipeline graphic (2026-12-09)**: `docs/images/pipeline_graphic.png`, shown at the top. Made by `scripts/pipeline_graphic_data.py` (replays Stage 3 with the pipeline's own functions; must match the stored `mito_norm` exactly) and `scripts/make_pipeline_graphic.py`; both scripts and their tests are git-ignored at the user's request. Rules built in: refuses any path with a 2025/2026 year; prints capture specifications only. The movement value is left blank for this recording because its drift correction jumps in 2 frames (movement is reported only from steady recordings). Design and plan: `docs/superpowers/`.
   - **Cleanup and documentation check (2026-12-09)**, with the user's approval:
     - Label backup gzipped (71 GB -> 86 MB; all 93 decompress to the scratch originals, sha256). Job 785914.
     - Deleted from scr30: `node_cache/uv_cache`, `mito_bench` (scores kept in `run_records`), `ilastik_v4_val`, `ilastik_v4_work`, `mito_work` (run 1), `mito_rehearsal`, `mito_guardtest`, temporary folders. Also the failed `time_series_67.*`, the Java trace file, `scripts/__pycache__` and the stale local branch `worktree-agent-…`. Older entries below that name these folders now point to deleted paths; their records are in `run_records`.
