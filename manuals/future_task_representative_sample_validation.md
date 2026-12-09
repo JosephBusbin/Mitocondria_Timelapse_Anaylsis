@@ -1,5 +1,12 @@
 # Future Task: Representative Randomized-Sample Validation of the Pipeline
 
+> **Status 2026-12-09: overtaken in part; the core of it is still open.**
+> - **Done another way:** the classifier was retrained as v4 on 9 stacks sampled across 2019–2025. A full run went through (run 2: 97 movies), and the user checked 73 movies by eye (70 kept). Frame interval and pixel size are read from each file's own metadata (the config values are only fallbacks).
+> - **Dropped:** the Cellpose arm (user, 2026-12-08) and the Stage 5A fission/fusion checks (out of scope since 2026-12-08).
+> - **Still open:** a random, seeded sample with hand-annotated touching mitochondria. Without it, counts and sizes in crowded regions have no measured error.
+>
+> The plan below is unchanged from 2026-11-24.
+
 **Status:** planned, not started (written 2026-11-24). **Start when:** the full lab archive is reachable from SciClone (Bestman lab storage) and the prerequisites below are done.
 
 ## Why this task exists

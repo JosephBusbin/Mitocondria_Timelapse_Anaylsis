@@ -1382,3 +1382,18 @@ This file serves as persistent local memory for AI agents operating in this repo
   - results: `run3_results/whole_set.png`; time series: `run3_results/time_series/time_series_57.png`.
 - **User (same evening)**: yes to the time-series figure and to images in the write-up; also include "Where mitochondria sit along the cell" (`mitolandscape.png`). Commit, and start the cleanup.
 - **Next**: cleanup, then the write-up.
+
+## 2026-12-08 (night, 2), Claude Opus 5.5, session c452e753: cleanup started, backup first
+- **User**: start the cleanup (after commit `4c9302f`).
+- **Done**: what existed only on scratch was copied to `/sciclone/data10/jbusbin/mito_pipeline/run_records/`: run folders, job scripts, logs, one-off checks, benchmark scores (text only), run 3's 93 label files and a git bundle of every branch (including the unpushed `feat/snakemake`). `rsync -n` afterwards: 0 differences for the run folders, logs, checks and labels. `README.md`: test count 49 -> 51. **Nothing was deleted or moved.**
+- **Note**: scr30 compresses files invisibly and data10 does not. The labels take 2.7 GB on scr30 but 71 GB in the copy; `du` on scr30 shows compressed sizes.
+- **Must stay**: `mito_work_v4` (run 3 links into it); `.claude/worktrees/agent-a6e620f942ba839e2` (checkout of `feat/snakemake`).
+- **Next**: the user to approve deletions, gzip of the label copies (short job), status notes in outdated documents, and the push of `4c9302f`.
+
+## 2026-12-09 (morning), Claude Opus 5.5, session c452e753: cleanup done, example data, documents checked
+- **User**: yes to all four (deletions, gzip of the label copies, status notes, push). Keep one good example `.sld` with 4D series as a clearly labelled COPY in a separate folder so someone else can test the pipeline easily; update the documentation, double-checking our work against the original plan; push.
+- **Jobs (bora)**: 785914 `cleanup.sbatch` (gzip + verify labels: 93 OK, 0 mismatch); 785915 `example_copy.sbatch` (copy + sha256 OK). Both in `/sciclone/scr30/jbusbin/mito_runs/cleanup_2026-12-09/`.
+- **Example**: `/sciclone/data10/jbusbin/mito_pipeline/EXAMPLE_COPY_test_data/` = copy of `Mar1st_P117_mlsEGFP_uasRFP_D1_47.sld` (scr10 lab archive) with its 3 main-set 4D series (nos. 22, 33, 43), plasmid table, run 3 config, expected results, README. Chosen over the practice file `05feb2025obf01avc01-B.sld` (photoactivation, only 1 of 3 series passes the signal gate). A first copy of the practice file was made and then removed from the example folder; its original in `bestman_lab_data` is untouched. Scan step dry-run OK (state in `/sciclone/scr30/jbusbin/example_test/`). The full test was not run.
+- **Deleted** (approved): see README 2026-12-09.
+- **Documents**: status notes at the top of `mitochondria_hpc_pipeline_plan.md`, `pipeline_agent_spec.md`, `manuals/future_task_representative_sample_validation.md`; README links. Findings: everything is Python + ilastik, so the FIJI tools are methods followed, not programs run; extraction ran on SciClone, not the lab PC; Cellpose and SNT never ran; smallest object 0.10 µm³; most movies lack a cell-fill channel.
+- **Next**: commit + push (approved), then the write-up. The example folder is readable only by the user (data10 permissions 700); sharing it means copying it to lab storage or changing permissions, which the user decides.

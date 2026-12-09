@@ -23,7 +23,7 @@ Scientific & Algorithmic Sequence:
      - Either way, instances with mean ilastik P below min_object_mean_probability are dropped.
   3. O(N) Vectorized Physical Volume Filtering & Relabeling:
      - Uses np.bincount and lookup table indexing (lut[masks_t]) to filter out noise
-       fragments < 0.05 um^3 (MitoLandscape threshold) and relabel instances 1..N in a
+       fragments below min_volume_um3 (config 0.10 um^3; MitoLandscape used 0.05) and relabel instances 1..N in a
        single O(N) pass (~100x faster than looping over unique IDs).
 """
 

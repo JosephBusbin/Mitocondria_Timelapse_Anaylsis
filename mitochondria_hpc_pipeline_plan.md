@@ -1,5 +1,22 @@
 # Master Pipeline & Data Lifecycle Plan: 4D Mitochondrial Tracking & Arbor Tracing
 
+> **Status 2026-12-09: this is the ORIGINAL plan (written 2026-11-10), kept as a record. What was built differs.**
+> Current state, numbers and limits: `README.md`; settings: `pipeline_config.yaml`; exclusions: `DATA_EXCLUSIONS.md`.
+> Every stage runs in Python (numpy, scipy, scikit-image, OpenCV, scikit-fmm, networkx) plus headless ilastik.
+> FIJI is not used: Fast4DReg, TrackMate, SNT and MorphoLibJ below are the methods followed, not programs that ran.
+>
+> | Phase | Planned | What was done |
+> |---|---|---|
+> | 1. Safety & backup | Sandbox test on the lab PC; cold backup | The lab's backup drive is the master copy. Development used one practice `.sld` on SciClone. |
+> | 2. Staging & transfer | Extract 4D series on the lab PC, send OME-TIFF by Globus | The lab PC only filtered files by name (new construct filter) and sent the raw `.sld` by Globus (545 files to `scr10`). Scan and extraction ran on SciClone. |
+> | 3. Preprocessing | Fast4DReg, cell mask from the cytosolic channel, rolling ball | Drift by phase correlation on projections (Fast4DReg's approach), top-hat instead of rolling ball. Most movies have no cell-fill channel, so 63 of the 67 kept movies take the cell outline from the mitochondria channel. New gates: raw contrast ≥ 10σ, edge rule. |
+> | 4. Segmentation | ilastik on 3 stacks + Cellpose/Omnipose | ilastik v4 (9 stacks, 2019–2025, 2D features) + seeded 3D watershed. Cellpose was not used (user, 2026-12-08). Smallest object 0.10 µm³, not 0.05. |
+> | 5A. Tracking | Headless TrackMate 7 with fission/fusion | Own LAP tracker (Jaqaman-style) that writes TrackMate-readable XML. Linking 2.5 µm, gaps 3 µm / 2 frames, ≥ 4 spots as planned. Fission/fusion out of scope (2026-12-08). |
+> | 5B. MitoLandscape | SNT + MitoLandscape code, compartments, Strahler, occupancy | Own version of the method: cell body by distance transform, geodesic distance (scikit-fmm), 0.5 µm bins. SNT and the published code were not run. Reported: % in cell body, distance from it, direction of movement (14 cells). Not usable: apical/basal, endfoot, occupancy where the outline comes from mitochondria. Strahler order is not stored per mitochondrion. |
+> | 6. Return to the lab | Globus back to the lab PC | Not started; planned for later. |
+>
+> Checkpoint 5's scratch purge: partial cleanup on 2026-12-09; run records kept in `/sciclone/data10/jbusbin/mito_pipeline/run_records/`.
+
 ## Overview & Guiding Principles
 
 This plan outlines the end-to-end data flow from the Bestman Lab microscopy acquisition computer (Windows OS) to William & Mary's **SciClone HPC cluster** and back, paired with a companion machine-readable **Agentic Coding & Parameter Specification** (`pipeline_agent_spec.md`) so every script can be generated deterministically.
@@ -100,6 +117,7 @@ In Benchmark Figure 10 and Supplementary Figure S2 of **[MitoLandscape (Negri et
 > - **Suspected cause:** `cyto3` is a whole-cell model (objects about 30 px); mitochondria here are 2–6 px puncta and rods.
 > - **Implementation:** `engine: watershed` (h-maxima seeds, spacing in µm) is the default; `engine: cellpose` stays selectable and uses a GPU automatically.
 > - **Not yet decided:** the final choice will be made on a representative random sample of the real archive, comparing watershed vs stock and fine-tuned Cellpose (GPU) on hand-annotated touching mitochondria. See `manuals/future_task_representative_sample_validation.md`. If Cellpose fails there, it may be removed.
+> - **Decided 2026-12-08 (user):** Cellpose skipped; every run used the watershed. The random-sample comparison was not done.
 
 ## Phase 5: Automated 4D Tracking & MitoLandscape Subcellular Profiling on HPC
 

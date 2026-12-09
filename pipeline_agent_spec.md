@@ -1,5 +1,13 @@
 # Agentic Coding & Parameter Specification: 4D Mitochondrial HPC Pipeline
 
+> **Status 2026-12-09: this is the ORIGINAL specification (2026-11-10), kept as a record.** The code differs in places:
+> - It is all Python plus headless ilastik. FIJI/Jython, pyimagej, TrackMate, SNT and Apptainer are not used, and no GPU is needed.
+> - The live settings are in `pipeline_config.yaml`, not in the schema copy in section 2. For example, fission/fusion is off, the smallest object is 0.10 µm³, and the classifier is ilastik v4.
+> - Cellpose (Module 2) and fission/fusion counts (Modules 3–4) were not used.
+> - Exit codes gained 4 (extraction failure in shard mode) and 5 (implausible ilastik foreground).
+>
+> A phase-by-phase comparison is at the top of `mitochondria_hpc_pipeline_plan.md`; results and limits are in `README.md`.
+
 ## 1. Purpose & Agentic Execution Contract
 
 This specification is structured as a deterministic, machine-actionable blueprint for an AI coding agent (or software engineer) to generate, test, and deploy the complete HPC image-processing, segmentation, tracking, and arbor-mapping codebase without ambiguity.

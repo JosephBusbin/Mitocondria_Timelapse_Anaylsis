@@ -49,6 +49,8 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
 - `manuals/windows_lab_extraction_guide.md`: lab PC setup and extraction options (including the construct filter).
 - `manuals/construct_filter_guide.md`: the filename filter, review CSV and overrides.
 - `manuals/ilastik_training_protocol.md`: training rules (in-cell Background!) and the pre-flight check (Step 7).
+- **Example data to try the pipeline:** `/sciclone/data10/jbusbin/mito_pipeline/EXAMPLE_COPY_test_data/` holds a checked COPY of one `.sld` with three main-set 4D series (run 3 nos. 22, 33, 43), the run 3 config, the expected results and step-by-step commands (`README_THIS_IS_A_COPY.md`).
+- `mitochondria_hpc_pipeline_plan.md` and `pipeline_agent_spec.md` are the ORIGINAL plan and spec; a table at the top of the plan compares them with what was built.
 - `DATA_EXCLUSIONS.md`: register of every exclusion (file / series / movie): what, why, evidence and where to look. Update it with each run's `movie_exclusions.csv`.
 - `manuals/future_task_representative_sample_validation.md`: the planned validation on a random sample of real data, including watershed vs Cellpose (its fission/fusion part is out of scope since 2026-12-08).
 - QC and testing tools:
@@ -57,7 +59,7 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
   - `scripts/plot_time_series.py`: kymograph and per-frame measures of one recording.
   - `scripts/make_cell_body_check.py`: images for checking the detected cell body, where every MitoLandscape distance starts.
   - `scripts/check_ilastik_project.py`: `.ilp` pre-flight check.
-  - `scripts/test_pipeline_suite.py`: 49 tests; run on a compute node (node-local TMPDIR).
+  - `scripts/test_pipeline_suite.py`: 51 tests; run on a compute node (node-local TMPDIR).
 - Known limits (2026-12-08):
   - **Cell outline:** it is often not one whole cell. Of the 67 movies kept in run 3, the agent's reading of one frame each gives 22 whole cell, 21 part of a cell, 22 several cells, 2 unclear (no. 70 changed to several cells by the user). Report per-cell measures (count, total volume, distance from the cell body) only where `config/movie_conditions.csv` says `whole_cell`.
   - **Movement is an upper limit:** in the 25 main-set recordings with a frame interval of 20 s or less, the median distance is 0.32 µm after one frame and 0.59 µm after 60 s, so part of it may be position jitter.
@@ -439,3 +441,10 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
   - **MitoLandscape check (2026-12-08)**: new `scripts/make_cell_body_check.py` draws the detected cell body of the 19 whole-cell main-set recordings: `/sciclone/data10/jbusbin/mito_pipeline/run3_results/cell_body_check/START_HERE.md`. **User's verdicts:** right in 15, too big in 38 and 45, wrong in 56, and 70 is two cells (recorded in `config/movie_conditions.csv`). The return of results to the lab (Phase 6) is planned for later (user).
     - **Results (14 cells, one value per cell):** a median of 24 % of mitochondria are inside the cell body (quartiles 16–40 %), and the typical distance from it is 20 µm (2–55 µm). Moving mitochondria show no preferred direction (52 % away, 10 cells). Figure: `run3_results/mitolandscape.png`.
   - **Time series, one example (2026-12-08)**: new `scripts/plot_time_series.py`; figure `run3_results/time_series/time_series_57.png`. In no. 57, mitochondria travel up the process during the first 6 min while others stay put, so this is not drift. Number, length and movement show no clear trend over 24 min. The recording is cut at 24 min, because the drift correction fails after that.
+  - **Cleanup, backup first (2026-12-08)**: run folders, job scripts, logs, checks, run 3's label files and a bundle of all git branches copied from scratch to `/sciclone/data10/jbusbin/mito_pipeline/run_records/`. Nothing deleted.
+  - **Cleanup and documentation check (2026-12-09)**, with the user's approval:
+    - Label backup gzipped (71 GB -> 86 MB; all 93 decompress to the scratch originals, sha256). Job 785914.
+    - Deleted from scr30: `node_cache/uv_cache`, `mito_bench` (scores kept in `run_records`), `ilastik_v4_val`, `ilastik_v4_work`, `mito_work` (run 1), `mito_rehearsal`, `mito_guardtest`, temporary folders. Also the failed `time_series_67.*`, the Java trace file, `scripts/__pycache__` and the stale local branch `worktree-agent-…`. Older entries below that name these folders now point to deleted paths; their records are in `run_records`.
+    - Kept: raw data, all classifiers, results of runs 1-3, the user's review, `mito_work_v4` (run 3 links into it), `mito_work_run3`, and the `feat/snakemake` worktree.
+    - Example folder `EXAMPLE_COPY_test_data` made (job 785915; checksum matches the lab archive); the scan step of its instructions was dry-run.
+    - Original plan, spec and validation plan were read against the code; a status note at the top of each records the differences. Main finding for the write-up: every stage is Python plus headless ilastik, so Fast4DReg, TrackMate, SNT and MorphoLibJ are methods followed, not programs run. Stale docstring in `run_hybrid_segmentation.py` fixed (smallest object 0.10 µm³, not 0.05).
