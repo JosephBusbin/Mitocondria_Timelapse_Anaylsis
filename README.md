@@ -5,6 +5,8 @@ Image analysis pipeline for in vivo rapid 3D timelapse imaging of albino Xenopus
 
 **The data.** Radial glia are the neural progenitor cells of the developing brain: long, thin cells with a cell body, a process that spans the tissue, and an endfoot at its far end. In living albino *Xenopus laevis* tadpoles, their mitochondria are labelled with a mitochondria-targeted GFP (mls-EGFP), often together with a red label, and recorded on a spinning-disk confocal microscope as 4D time-lapses: a 3D stack (pixels about 0.16–0.29 µm, Z-steps about 1 µm) typically every 5–30 s, for a few to tens of minutes. The lab's archive holds several years of these SlideBook (`.sld`) recordings. They are too many and too dense to measure by hand, and the coarse Z-step rules out tools that need near-isotropic voxels.
 
+The in vivo 3D time-lapse imaging of live cells is challenging: imaging deep into tissue adds noise, the cells are alive and moving, the equipment has limits, and each session produces a large amount of data.
+
 **The questions.** The pipeline turns each recording into per-mitochondrion measurements over time, which can address:
 - **Amount and shape:** how many mitochondria a cell holds, and how large and elongated they are.
 - **Position:** where they sit along the cell (cell body, process, endfoot) and how far they are from the cell body.
@@ -21,7 +23,7 @@ Fission and fusion are not measured: in these recordings they cannot be told apa
 
 ![The pipeline step by step: each step's software and files (left) and the same frame of one recording after that step (right)](docs/images/pipeline_graphic.png)
 
-*One frame of one 2020 recording (run 3 no. 22) after every step. Published with the lab's approval as a demonstration; all other lab images stay private.*
+*One frame of one 2020 recording (run 3 no. 22) after every step.*
 
 | Stage | Where | What it does | Script |
 |---|---|---|---|
@@ -92,3 +94,13 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
 
 - `CHANGELOG.md`: dated record of every change (user and agents), with reasons and effects on results.
 - `PROMPT_LOG.md`: the agents' session log (requests, decisions, handoff notes).
+
+---
+
+## Acknowledgments
+Special thanks go to:
+
+- Professor Geoffrey Zahn, for an abundance of teaching and guidance; this project was conducted to fulfill the course requirements for APSC 424: Supercomputing.
+- Professor Bestman, for sourcing the data, patient explanation, and phenomenal support throughout the project.
+
+The authors acknowledge William & Mary Research Computing for providing computational resources and/or technical support that have contributed to the results reported within this paper. URL: https://www.wm.edu/it/rc
