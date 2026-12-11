@@ -1,5 +1,22 @@
 # Master Pipeline & Data Lifecycle Plan: 4D Mitochondrial Tracking & Arbor Tracing
 
+> **Status 2026-12-09: this is the ORIGINAL plan (written 2026-11-10), kept as a record. What was built differs.**
+> Current state, numbers and limits: `README.md`; settings: `pipeline_config.yaml`; exclusions: `DATA_EXCLUSIONS.md`.
+> Every stage runs in Python (numpy, scipy, scikit-image, OpenCV, scikit-fmm, networkx) plus headless ilastik.
+> FIJI is not used: Fast4DReg, TrackMate, SNT and MorphoLibJ below are the methods followed, not programs that ran.
+>
+> | Phase | Planned | What was done |
+> |---|---|---|
+> | 1. Safety & backup | Sandbox test on the lab PC; cold backup | The lab's backup drive is the master copy. Development used one practice `.sld` on SciClone. |
+> | 2. Staging & transfer | Extract 4D series on the lab PC, send OME-TIFF by Globus | The lab PC only filtered files by name (new construct filter) and sent the raw `.sld` by Globus (545 files to `scr10`). Scan and extraction ran on SciClone. |
+> | 3. Preprocessing | Fast4DReg, cell mask from the cytosolic channel, rolling ball | Drift by phase correlation on projections (Fast4DReg's approach), top-hat instead of rolling ball. Most movies have no cell-fill channel, so 63 of the 67 kept movies take the cell outline from the mitochondria channel. New gates: raw contrast ≥ 10σ, edge rule. |
+> | 4. Segmentation | ilastik on 3 stacks + Cellpose/Omnipose | ilastik v4 (9 stacks, 2019–2025, 2D features) + seeded 3D watershed. Cellpose was not used (user, 2026-12-08). Smallest object 0.10 µm³, not 0.05. |
+> | 5A. Tracking | Headless TrackMate 7 with fission/fusion | Own LAP tracker (Jaqaman-style) that writes TrackMate-readable XML. Linking 2.5 µm, gaps 3 µm / 2 frames, ≥ 4 spots as planned. Fission/fusion out of scope (2026-12-08). |
+> | 5B. MitoLandscape | SNT + MitoLandscape code, compartments, Strahler, occupancy | Own version of the method: cell body by distance transform, geodesic distance (scikit-fmm), 0.5 µm bins. SNT and the published code were not run. Reported: % in cell body, distance from it, direction of movement (14 cells). Not usable: apical/basal, endfoot, occupancy where the outline comes from mitochondria. Strahler order is not stored per mitochondrion. |
+> | 6. Return to the lab | Globus back to the lab PC | Not started; planned for later. |
+>
+> Checkpoint 5's scratch purge: partial cleanup on 2026-12-09; run records kept in `/sciclone/data10/<owner>/mito_pipeline/run_records/`.
+
 ## Overview & Guiding Principles
 
 This plan outlines the end-to-end data flow from the Bestman Lab microscopy acquisition computer (Windows OS) to William & Mary's **SciClone HPC cluster** and back, paired with a companion machine-readable **Agentic Coding & Parameter Specification** (`pipeline_agent_spec.md`) so every script can be generated deterministically.
@@ -15,7 +32,7 @@ This plan outlines the end-to-end data flow from the Bestman Lab microscopy acqu
 | :--- | :--- | :--- |
 | **[MitoLandscape — Negri, Fernández, & Borrell (Nov 2025), *Frontiers in Cell & Dev. Bio.*](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full)** ([GitHub](https://github.com/enricoenne/MitoLandscape)) | Built specifically for **apical Radial Glia Cells (RGCs)** electroporated in intact embryonic brains with cytoplasmic + mitochondrial reporters. | **1.** Validates **ilastik 2-class pixel classification** as superior to local thresholding in RGCs.<br>**2.** Provides open-source Python functions (`geodesic_dist` via `scikit-fmm`, `cell_annotation`, `strahler_analysis`, `process_analysis`) to map 3D geodesic distance from the soma, label apical/basal processes and endfeet, and slice twisted processes into $0.5\ \mu\text{m}$ volumetric bins. |
 | **[Fast4DReg — Pylvänäinen, Laine, & Jacquemet et al. (Feb 2023), *Journal of Cell Science*](https://journals.biologists.com/jcs/article/136/4/jcs260728/287682/Fast4DReg-fast-registration-of-4D-microscopy)** & **[Review (Oct 2023)](https://pmc.ncbi.nlm.nih.gov/articles/PMC7618379/)** | Fast, projection-based 3D+t drift registration and live-cell preprocessing benchmark. | Validates **Step 3A (`Fast4DReg`)**: estimates lateral $(X,Y)$ then axial $(Z)$ drift on the structural channel (`tagRFP-T`) 4×–70× faster than `Correct 3D drift` and applies the exact transformation table to the mitochondrial channel (`mito-EGFP`). |
-| **[Baldwin, Eroglu et al. (Sept 2025), *Journal of Cell Biology*](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/)** ([JCB Article](https://rupress.org/jcb/article/224/10/e202410130/278301/Mitochondrial-fission-controls-astrocyte)) | *In vivo* developing cortical radial glia/astrocytes co-electroporated with cytosolic `mCherry` and `mito-EGFP` to quantify Drp1-driven mitochondrial fission. | Validates **Step 3C (Cytosolic 3D ROI Gating)**: building a 3D cell territory mask from the cytosolic channel first and masking the mitochondrial channel inside it to eliminate non-target brain tissue signal. |
+| **[Rodriguez Salazar, …, Eroglu (Sept 2025), *Journal of Cell Biology*](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/)** ([JCB Article](https://rupress.org/jcb/article/224/10/e202410130/278301/Mitochondrial-fission-controls-astrocyte)) | *In vivo* developing cortical radial glia/astrocytes co-electroporated with cytosolic `mCherry` and `mito-EGFP` to quantify Drp1-driven mitochondrial fission. | Validates **Step 3C (Cytosolic 3D ROI Gating)**: building a 3D cell territory mask from the cytosolic channel first and masking the mitochondrial channel inside it to eliminate non-target brain tissue signal. |
 | **[Virga, Polleux, & Lewis et al. (Mar 2024), *Nature Communications*](https://pmc.ncbi.nlm.nih.gov/articles/PMC10923867/)** | *In vivo* electroporated neurons co-expressing cytoplasmic and mitochondrial markers to measure compartment-specific fission/fusion balance and segment occupancy. | Defines key neurobiological output metrics—**segment mitochondrial occupancy (%)**, **intra-segment length variability**, and **compartment-resolved fission/fusion rates**—which they had to trace manually in 2D, and which our Phase 5 automates in 3D/4D. |
 | **[MitoSkel — Zaghbani et al. (Aug 2025)](https://www.sciencedirect.com/science/article/pii/S1746809425002733)**, **[MoDL — Ding et al. (Jan 2025)](https://pubmed.ncbi.nlm.nih.gov/39820041/)**, **[Cellpose 3](https://pmc.ncbi.nlm.nih.gov/articles/PMC11903308/)**, & **[Omnipose](https://pmc.ncbi.nlm.nih.gov/articles/PMC9636021/)** | Deep-learning instance and tubular segmentation of live-cell mitochondria. | Resolves the core binarization limitation noted in [MitoLandscape (Negri et al., 2025)](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full), where permissive ilastik thresholds merge adjacent mitochondria in thin tubes, by using spatial gradient flows (**Stage 4B**) to split touching organelles. |
 
@@ -67,7 +84,7 @@ Because movies are acquired across different days, tadpole developmental stages,
    * **Empty-Volume Cropping**: A radial glial cell typically occupies a narrow diagonal corridor (~15%–25% of the $512 \times 512 \times 45$ voxel field of view).
    * **Solution**: Split the registered stack into `Ch1_mito` and `Ch2_cell`. Compute a coarse 3D bounding box around the `tagRFP-T` signal (padded by $5\ \mu\text{m}$ in $x,y$ and $2\ \mu\text{m}$ in $z$) and crop both channels while logging the $(x_0, y_0, z_0)$ origin offset. This cuts downstream ilastik and Cellpose compute time and RAM usage by **60%–80%**.
 9. **Step 3C — Cytosolic 3D ROI Gating & Automated Cell Mask Generation**
-   * **Out-of-Cell Autofluorescence Masking**: In live *Xenopus* optic tectum, autofluorescent lipid droplets, skin pigment granules, or neighboring electroporated axons outside the target radial glial cell can mimic small mitochondria ([a critical tissue isolation step emphasized in both Negri et al., 2025](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full) and [Baldwin et al., 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/)).
+   * **Out-of-Cell Autofluorescence Masking**: In live *Xenopus* optic tectum, autofluorescent lipid droplets, skin pigment granules, or neighboring electroporated axons outside the target radial glial cell can mimic small mitochondria ([a critical tissue isolation step emphasized in both Negri et al., 2025](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full) and [Rodriguez Salazar et al., 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/)).
    * **Solution**: Generate a closed 3D cell mask (`*_cell_mask.tif`) from the time-averaged projection of registered Channel 2 (`tagRFP-T`) using 3D Gaussian smoothing ($\sigma_{xy}=2.0, \sigma_z=1.0$) + Triangle/ilastik thresholding + `MorphoLibJ` largest-connected-component filtering (replacing manual 3D Slicer seed painting in [MitoLandscape](https://github.com/enricoenne/MitoLandscape)). Multiplying Channel 1 by a dilated version ($r = 1.5\ \mu\text{m}$) of this mask zeroes out **100% of non-cellular background**, while the un-dilated `*_cell_mask.tif` is saved directly for Phase 5B `MitoLandscape` compartment and geodesic distance analysis.
 10. **Step 3D — Depth Attenuation ($Z$-Drop) & Photobleaching Compensation**
     * **Axial ($Z$) & Temporal ($T$) Attenuation**: Scattering across a $44\ \mu\text{m}$-thick brain stack causes deeper $z$-slices to appear systematically dimmer than superficial slices ([eLife 2026](https://elifesciences.org/reviewed-preprints/107154v2)), while 100% laser exposure causes temporal photobleaching from $t=0$ to $t=30$ ([Feng & Bestman, 2021](https://pmc.ncbi.nlm.nih.gov/articles/PMC8357028/)).
@@ -90,6 +107,17 @@ In Benchmark Figure 10 and Supplementary Figure S2 of **[MitoLandscape (Negri et
       * *Zero-Training Option*: Run Cellpose 3's `cyto3` model (or Omnipose's `bact_fluor_omni` tubular model) on the stacked `[mito_norm, Probabilities]` 2-channel input with `diameter = 8.0` pixels ($\approx 1.3\ \mu\text{m}$).
       * *Minimal Human-in-the-Loop Option (30 mins total)*: Open 5 cropped $Z$-slices in the Cellpose GUI, click "Run", correct 10–15 touching mitochondria in the thin radial shaft, and click "Train" to save `bestman_mito_tube.pth`.
       * *Anisotropic 3D Stitching (`stitch_threshold = 0.35`, `anisotropy = 6.25`)*: Runs 2D flow prediction per slice and links 3D instances across $Z$ using IoU overlap (`stitch_threshold = 0.35`), outputting a 16-bit 3D instance label stack (`*_mito_labels.tif`) where every mitochondrion has a unique integer ID ($1 \dots N$).
+
+> **Status update 2026-11-24 — Stage 4B default changed to a seeded 3D watershed; Cellpose kept as a prominent option.**
+> - **The key distinction is touching objects.** ilastik's foreground merges mitochondria that lie end-to-end or side-by-side in a thin process into ONE region. Stage 4B must split them; merge errors under-count organelles, inflate volumes and fake fusion/fission, while split errors do the reverse.
+>   - The original argument for Cellpose was that its flows split touching tubules where *plain thresholding* (ilastik Object Classification) cannot. A seeded watershed is also a touching-object splitter, so that argument does not favour Cellpose over a watershed.
+> - **Evidence (practice Series #39, frame 0, CPU):**
+>   - Watershed: 100% foreground coverage, 0% spill, 5 s.
+>   - Cellpose `cyto3` (d = 8): 7 objects, 18% coverage, 45% of object area outside the mitochondria, 433 s. It missed every punctum along the process.
+> - **Suspected cause:** `cyto3` is a whole-cell model (objects about 30 px); mitochondria here are 2–6 px puncta and rods.
+> - **Implementation:** `engine: watershed` (h-maxima seeds, spacing in µm) is the default; `engine: cellpose` stays selectable and uses a GPU automatically.
+> - **Not yet decided:** the final choice will be made on a representative random sample of the real archive, comparing watershed vs stock and fine-tuned Cellpose (GPU) on hand-annotated touching mitochondria. If Cellpose fails there, it may be removed.
+> - **Decided 2026-12-08 (user):** Cellpose skipped; every run used the watershed. The random-sample comparison was not done.
 
 ## Phase 5: Automated 4D Tracking & MitoLandscape Subcellular Profiling on HPC
 
@@ -146,7 +174,8 @@ Use these checkpoints as a live lab notebook checklist as you complete each phas
 ### Checkpoint 4: Two-Stage Hybrid Segmentation Log (ilastik + Cellpose/Omnipose) (After Phase 4)
 * [ ] **Stage 4A (ilastik) Provenance**:
   * Exact ilastik version on PC and HPC, filenames/timepoints used for training, selected 2D feature scales ($\sigma$), and brush-stroke decision rules.
-* [ ] **Stage 4B (Cellpose / Omnipose) Provenance**:
+* [ ] **Stage 4B engine** (recorded automatically in provenance as `instance_engine`): `watershed` (default since 2026-11-24) with `seed_min_separation_xy_um`, `seed_min_separation_z_um`, `seed_min_prominence_um`, `min_volume_um3`; or `cellpose` as below.
+* [ ] **Stage 4B (Cellpose / Omnipose) Provenance** (when `engine: cellpose`):
   * Exact package versions (`cellpose` / `omnipose`, `torch`, CUDA version).
   * Model identifier (`cyto3`, `bact_fluor_omni`, or custom `bestman_mito_tube.pth` + list of the 5–10 training slices if fine-tuned).
   * Exact inference parameters: `diameter` (px), `flow_threshold` (default `0.4`), `cellprob_threshold` (default `0.0`), `anisotropy` ($\Delta z / \Delta xy = 6.25$), and `stitch_threshold` (`0.35` for 2D-to-3D slice stitching).

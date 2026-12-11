@@ -1,5 +1,13 @@
 # Agentic Coding & Parameter Specification: 4D Mitochondrial HPC Pipeline
 
+> **Status 2026-12-09: this is the ORIGINAL specification (2026-11-10), kept as a record.** The code differs in places:
+> - It is all Python plus headless ilastik. FIJI/Jython, pyimagej, TrackMate, SNT and Apptainer are not used, and no GPU is needed.
+> - The live settings are in `pipeline_config.yaml`, not in the schema copy in section 2. For example, fission/fusion is off, the smallest object is 0.10 µm³, and the classifier is ilastik v4.
+> - Cellpose (Module 2) and fission/fusion counts (Modules 3–4) were not used.
+> - Exit codes gained 4 (extraction failure in shard mode) and 5 (implausible ilastik foreground).
+>
+> A phase-by-phase comparison is at the top of `mitochondria_hpc_pipeline_plan.md`; results and limits are in `README.md`.
+
 ## 1. Purpose & Agentic Execution Contract
 
 This specification is structured as a deterministic, machine-actionable blueprint for an AI coding agent (or software engineer) to generate, test, and deploy the complete HPC image-processing, segmentation, tracking, and arbor-mapping codebase without ambiguity.
@@ -15,14 +23,15 @@ All generated scripts must read their numerical parameters from a single YAML/JS
 ```yaml
 pipeline_version: "2.2.0"
 
+# Storage comes from MITO_* environment variables (defaults in scripts/mito_env.bash, all derived
+# from MITO_DATA_ROOT; default /sciclone/data10/$USER/mito_pipeline). Expanded by pipeline_config_io.py.
 paths:
-  raw_ometiff_root: "/sciclone/data10/bestmanlab/raw_ometiff"
-  scratch_work_root: "/sciclone/scr30/${USER}/mito_work"
-  models_dir: "/sciclone/data10/bestmanlab/models"
-  final_output_root: "/sciclone/data10/bestmanlab/outputs"
-  fiji_bin: "/opt/Fiji.app/ImageJ-linux64"
-  ilastik_bin: "/opt/ilastik/run_ilastik.sh"
-  mitolandscape_repo: "/opt/MitoLandscape" # Cloned from https://github.com/enricoenne/MitoLandscape
+  raw_ometiff_root: "${MITO_RAW_ROOT}"
+  scratch_work_root: "${MITO_SCRATCH_ROOT}"
+  models_dir: "${MITO_MODELS_DIR}"
+  final_output_root: "${MITO_OUTPUT_ROOT}"
+  ilastik_bin: "${MITO_ILASTIK_BIN}"    # ilastik 1.4.2, installed by scripts/setup_hpc_env.bash
+  mitolandscape_repo: "${MITO_TOOLS_DIR}/MitoLandscape" # Pinned clone of https://github.com/enricoenne/MitoLandscape
 
 metadata_defaults:
   channel_mito: 1               # 1-indexed in ImageJ (mito-EGFP)
@@ -50,7 +59,7 @@ stage3_preprocessing:
     padding_z_um: 2.0           # Pad 2 slices above/below cell in Z
 
   cytosolic_roi_gate:
-    enabled: true               # Isolates single-cell glial territory (Baldwin et al., 2025; Negri et al., 2025)
+    enabled: true               # Isolates single-cell glial territory (Rodriguez Salazar et al., 2025; Negri et al., 2025)
     gaussian_sigma_xy_px: 2.0
     gaussian_sigma_z_px: 1.0
     threshold_method: "Triangle" # Triangle thresholding captures dim radial shafts
@@ -86,7 +95,7 @@ stage4_hybrid_segmentation:
     feature_mode: "2D_slices"   # Prevents 1.0 um Z-step blur across adjacent planes
 
   stage4b_instance_segmentation:
-    engine: "cellpose"          # Options: "cellpose" (Cellpose 3, Stringer 2025) or "omnipose" (Cutler 2022)
+    engine: "watershed"         # Default since 2026-11-24 (seeded 3D watershed); "cellpose" (Cellpose 3, GPU-aware) remains an option
     model_type: "cyto3"         # Or path to fine-tuned "bestman_mito_tube.pth"
     input_mode: "dual_channel"  # Stack [Ch1: mito_norm, Ch2: ilastik_prob]
     diameter_px: 8.0            # ~1.28 um characteristic diameter for thin tubules
@@ -146,7 +155,7 @@ stage5_tracking_and_mitolandscape:
   3. **3D Auto-Crop Around Registered Cell**:
      * Compute maximum projection across $T$ of registered `imp_cell`, smooth with Gaussian ($\sigma_{xy}=2, \sigma_z=1$), apply `Triangle` threshold, and find 3D bounding box $[x_{\min}:x_{\max}, y_{\min}:y_{\max}, z_{\min}:z_{\max}]$.
      * Pad bounding box by `padding_xy_um` and `padding_z_um`, crop both `imp_mito` and `imp_cell`, and store `crop_origin_px` and `crop_origin_um` in `<movie_id>_provenance.json`.
-  4. **Cytosolic 3D Masking ([Baldwin et al., 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/); [Negri et al., 2025](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full))**:
+  4. **Cytosolic 3D Masking ([Rodriguez Salazar et al., 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/); [Negri et al., 2025](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full))**:
      * From the time-averaged projection of registered `imp_cell` (or per-frame if process remodels), apply 3D Gaussian filter ($\sigma_{xy}=2.0, \sigma_z=1.0$), binarize via `Triangle` threshold, and retain the largest 3D connected component (`scipy.ndimage.label` / `MorphoLibJ`) as `mask_cell_exact` (saved as `<movie_id>_cell_mask.tif` for Module 4).
      * Dilate `mask_cell_exact` by $r = \lceil 1.5 / \Delta xy \rceil$ pixels in $X,Y$ and $1$ slice in $Z$ to create `mask_cell_dilated`.
      * Multiply `imp_mito[t]` by `mask_cell_dilated` so extracellular autofluorescence is set to `0`.
@@ -162,13 +171,19 @@ stage5_tracking_and_mitolandscape:
 
 ### Module 2: `run_hybrid_segmentation.py` (Stage 4A ilastik + Stage 4B Cellpose/Omnipose)
 
+> **Updated 2026-11-24:** Stage 4B's default engine is now a **seeded 3D watershed** (`engine: watershed`): h-maxima seeds on distance-to-edge × intensity, with seed spacing and prominence in µm, flooded with `skimage.segmentation.watershed`. It runs on CPU in seconds per frame.
+> - Cellpose (below) remains available as `engine: cellpose` and uses a GPU automatically.
+> - **Purpose of Stage 4B under either engine:** split *touching* mitochondria that share one ilastik foreground region.
+> - On practice Series #39, stock `cyto3` covered 18% of the foreground (watershed 100%); it is a whole-cell model and mitochondria are 2–6 px.
+> - Decided 2026-12-08: Cellpose was not used; every run used the watershed. The Cellpose description below is kept because the option still exists.
+
 * **Runtime**: Python 3.10+ on HPC GPU node (`cellpose>=3.0`, `tifffile`, `numpy`, plus `ilastik` binary).
 * **Exact Algorithmic Sequence**:
   1. **Stage 4A (Headless ilastik)**:
      * Execute subprocess:
        ```bash
-       /opt/ilastik/run_ilastik.sh --headless \
-           --project="${MODELS_DIR}/bestman_mito_2d_v1.ilp" \
+       "${MITO_ILASTIK_BIN}" --headless \
+           --project="${MITO_MODELS_DIR}/bestman_mito_2d_v1.ilp" \
            --export_source="Probabilities" \
            --output_format=tif \
            --output_filename_format="${WORK_DIR}/{nickname}_Probabilities.tif" \

@@ -1,3 +1,15 @@
 data/
 scripts/__pycache__
 scratch/
+# Timing trace written by 3i SlideBook native library (hard-coded name)
+*Java_SBReadFileJNI_openFile.txt
+# Pipeline graphic tooling (user, 2026-12-09: kept out of the repository; the figure itself may be published)
+scripts/pipeline_graphic_data.py
+scripts/make_pipeline_graphic.py
+scripts/test_pipeline_graphic.py
+# Agent planning workspace
+.superpowers/
+# Agent operating rules: a link to the author's home folder, kept local (2026-12-11)
+AGENTS.md
+# Agent design and plan documents (working notes; the pipeline figure itself is in docs/images)
+docs/superpowers/
