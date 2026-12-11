@@ -1,6 +1,20 @@
 # Mitocondria_Timelapse_Anaylsis
 Image analysis pipeline for in vivo rapid 3D timelapse imaging of albino Xenopus laevis tadpoles neural progenitor cells. In collaboration with the Bestman Lab at The College of William and Mary.
 
+## Background
+
+**The data.** Radial glia are the neural progenitor cells of the developing brain: long, thin cells with a cell body, a process that spans the tissue, and an endfoot at its far end. In living albino *Xenopus laevis* tadpoles, their mitochondria are labelled with a mitochondria-targeted GFP (mls-EGFP), often together with a red label, and recorded on a spinning-disk confocal microscope as 4D time-lapses: a 3D stack (pixels about 0.16–0.29 µm, Z-steps about 1 µm) typically every 5–30 s, for a few to tens of minutes. The lab's archive holds several years of these SlideBook (`.sld`) recordings. They are too many and too dense to measure by hand, and the coarse Z-step rules out tools that need near-isotropic voxels.
+
+**The questions.** The pipeline turns each recording into per-mitochondrion measurements over time, which can address:
+- **Amount and shape:** how many mitochondria a cell holds, and how large and elongated they are.
+- **Position:** where they sit along the cell (cell body, process, endfoot) and how far they are from the cell body.
+- **Movement:** how far and how fast they move, what fraction moves, and whether they move toward or away from the cell body.
+- **Comparisons:** how these measures differ between developmental stages or experimental conditions, for example knockdown of PGC1α, a regulator of mitochondrial biogenesis.
+
+Fission and fusion are not measured: in these recordings they cannot be told apart reliably by eye (see `DATA_EXCLUSIONS.md`).
+
+**Runtime.** On SciClone's bora cluster a typical recording takes about 6 minutes in Stage 3 and 6 minutes in Stages 4–5 (the largest up to about 30 and 80 minutes). Recordings run in parallel, so the 97-recording set finished overnight; the single example file takes 1–2 hours end to end, mostly extraction and queue time.
+
 ---
 
 ## Pipeline at a glance

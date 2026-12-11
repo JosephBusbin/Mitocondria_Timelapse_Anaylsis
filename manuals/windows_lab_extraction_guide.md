@@ -286,7 +286,7 @@ scp -r "$Notes" "$Dest/lab_records_$Stamp"
 scp "$Notes.robocopy.log" "$Dest/lab_records_$Stamp/"
 ```
 
-> **Check the count after any `scp -r`.** `scp` stops a folder at the first file it cannot send and reports only `failed to upload directory ...`, even when the progress lines reached 100%. In 2026 this left out 102 of 3,674 record files. Compare the number of files on SciClone (`find <folder> -type f | wc -l`) with the count printed above, and re-send any folder that is short.
+> **Check the count after any `scp -r`.** Windows cannot send files whose full path is longer than 260 characters; `scp` then reports only `failed to upload directory ...`, even after the progress lines reached 100%. In 2026 this left out 102 of 3,674 record files (2023 analysis notes in deeply nested folders). Compare the number of files on SciClone (`find <folder> -type f | wc -l`) with the count printed above; the robocopy log lists every file, so the missing ones can be found. Re-send them another way if they matter.
 
 ---
 
