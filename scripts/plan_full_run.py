@@ -774,8 +774,11 @@ def overlay_executed_manifest(dry_man: "Manifest", executed_path: Path) -> None:
         dry_man.data.setdefault(key, {}).update(executed.get(key, {}) or {})
 
 
-def init_manifest_provenance(man: Manifest, run_dir: Path, config: Path, repo: Path, dry_run: bool) -> None:
-    """Fills/refreshes run-level provenance (git SHA, uncommitted changes, config hashes)."""
+def init_manifest_provenance(man: Manifest, run_dir: Path, config: Path, repo: Path, dry_run: bool,
+                             phase: Optional[str] = None) -> None:
+    """Fills/refreshes run-level provenance (git SHA, uncommitted changes, config hashes). The top-level
+    fields are the latest phase's; with `phase`, one record per call is appended to provenance_history,
+    so a run that spans commits still shows which commit each phase was planned from."""
     text = config.read_text(encoding="utf-8")
     d = man.data
     d.setdefault("created", datetime.datetime.now(datetime.timezone.utc).isoformat())
@@ -789,6 +792,12 @@ def init_manifest_provenance(man: Manifest, run_dir: Path, config: Path, repo: P
     d["config_sha256"] = sha256_bytes(text.encode())
     d["hpc_run_sha256"] = sha256_bytes(top_level_blocks(text).get("hpc_run", "").encode())
     d["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if phase:
+        d.setdefault("provenance_history", []).append({
+            "phase": phase, "time": d["updated"], "git_sha": d["git_sha"],
+            "git_uncommitted": d["git_uncommitted"], "git_diff_sha256": d["git_diff_sha256"],
+            "config_sha256": d["config_sha256"],
+        })
 
 
 # ================================================================================================
@@ -1631,7 +1640,7 @@ def make_ctx(args: argparse.Namespace) -> Ctx:
     man = Manifest(man_path)
     if dry:
         overlay_executed_manifest(man, run_dirs(run_dir, False)[1])
-    init_manifest_provenance(man, run_dir, config, REPO_DIR, dry)
+    init_manifest_provenance(man, run_dir, config, REPO_DIR, dry, phase=getattr(args, "phase", None))
     man.data["log_dir"] = str(Path(log_root) / run_dir.name)
     if raw_root:
         man.data.setdefault("raw_root", raw_root)

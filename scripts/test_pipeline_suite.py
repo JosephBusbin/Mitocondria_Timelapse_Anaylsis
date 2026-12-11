@@ -792,6 +792,36 @@ class TestMito4DPipelineSuite(unittest.TestCase):
                 seg_mod.load_ilastik_probabilities(raw_npy, 2, (2, 3, 4, 5))
 
     @unittest.skipUnless(HAVE_HPC_PACKAGES, HPC_SKIP_MSG)
+    def test_05c_ilastik_limits_passed_as_environment(self):
+        """ilastik 1.4.2 has no --threads/--ram options (unknown options are silently ignored); it reads
+        LAZYFLOW_THREADS and LAZYFLOW_TOTAL_RAM_MB. Stage 4A must set those and drop the dead options."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            good_ilp = tmp / "good.ilp"
+            good_ilp.write_bytes(seg_mod.HDF5_SIGNATURE + b"\0" * 64)
+            seen = tmp / "seen.json"
+            fake_bin = tmp / "fake_ilastik.py"
+            fake_bin.write_text(
+                "#!" + sys.executable + "\n"
+                "import json, os, sys, numpy as np\n"
+                "a = dict(x.split('=', 1) for x in sys.argv[1:] if x.startswith('--') and '=' in x)\n"
+                f"open({str(seen)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:],\n"
+                "    'threads': os.environ.get('LAZYFLOW_THREADS'),\n"
+                "    'ram': os.environ.get('LAZYFLOW_TOTAL_RAM_MB'),\n"
+                "    'path_kept': bool(os.environ.get('PATH'))}))\n"
+                "np.save(a['--output_filename_format'], np.zeros((1, 1, 2, 2, 2), np.float32))\n",
+                encoding="utf-8",
+            )
+            fake_bin.chmod(0o755)
+            raw_npy = tmp / "movie_ilastik_tzyxc.npy"
+            self.assertTrue(seg_mod.run_stage4a_ilastik(tmp / "m.tif", raw_npy, str(fake_bin), good_ilp, 3, 5000))
+            got = json.loads(seen.read_text())
+            self.assertEqual(got["threads"], "3")
+            self.assertEqual(got["ram"], "5000")
+            self.assertTrue(got["path_kept"])  # the rest of the environment is passed through
+            self.assertFalse([x for x in got["argv"] if x.startswith(("--threads", "--ram"))])
+
+    @unittest.skipUnless(HAVE_HPC_PACKAGES, HPC_SKIP_MSG)
     def test_03c_large_cumulative_drift_over_fixed_pattern_offset(self):
         """Drift larger in total than max_shift_xy (12 px/frame, 48 px total) on a camera offset with a
         static fixed-pattern must be recovered (raw-MIP phase correlation locked onto 0 shift here)."""
@@ -1997,6 +2027,39 @@ class TestFullRunOrchestration(unittest.TestCase):
         plain.mkdir()
         p.init_manifest_provenance(nogit, self.tmp / "run_nogit", config, plain, dry_run=True)
         self.assertIsNone(nogit.data["git_uncommitted"])
+
+    def test_09m_manifest_keeps_commit_of_every_phase(self):
+        """A run can span commits (scan on one, Stage 4 on the next). The top-level git_sha is the latest
+        phase's; provenance_history keeps one record per phase so the commit of each phase is known."""
+        p = self.plan
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        repo = self.tmp / "repo_phases"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        (repo / "stage.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(git + ["add", "stage.py"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "first"], check=True)
+        first = p.git_head(repo)
+        config = self.tmp / "cfg_phases.yaml"
+        config.write_text("hpc_run:\n  account: x\n", encoding="utf-8")
+        man = p.Manifest(self.tmp / "man_phases.json")
+        p.init_manifest_provenance(man, self.tmp / "run_phases", config, repo, dry_run=False, phase="scan")
+
+        (repo / "stage.py").write_text("x = 2\n", encoding="utf-8")
+        subprocess.run(git + ["commit", "-q", "-am", "second"], check=True)
+        second = p.git_head(repo)
+        p.init_manifest_provenance(man, self.tmp / "run_phases", config, repo, dry_run=False, phase="stage45")
+
+        hist = man.data["provenance_history"]
+        self.assertEqual([h["phase"] for h in hist], ["scan", "stage45"])
+        self.assertEqual([h["git_sha"] for h in hist], [first, second])
+        for h in hist:
+            self.assertEqual(h["git_uncommitted"], [])
+            self.assertEqual(h["config_sha256"], man.data["config_sha256"])
+            self.assertIn("time", h)
+        self.assertEqual(man.data["git_sha"], second)  # top level stays the latest phase's
 
 
 def ndimage_com(vol) -> Tuple[float, float, float]:

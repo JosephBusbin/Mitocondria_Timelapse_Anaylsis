@@ -5,9 +5,11 @@ Module 2: Stage 4 Two-Stage Hybrid Segmentation (ilastik + seeded 3D watershed o
 
 Scientific & Algorithmic Sequence:
   1. Stage 4A (ilastik Semantic Denoising):
-     - Executes headless ilastik on <movie_id>_mito_norm.tif using explicitly bounded CPU
-       threads (--threads=${SLURM_CPUS_PER_TASK}) and memory (--ram=24000) so it never
-       triggers OOM kills on shared SLURM compute nodes.
+     - Executes headless ilastik on <movie_id>_mito_norm.tif with its CPU threads and cache memory
+       bounded by the environment variables LAZYFLOW_THREADS (= SLURM_CPUS_PER_TASK) and
+       LAZYFLOW_TOTAL_RAM_MB (60% of the job's memory), so it stays inside the Slurm allocation.
+       (ilastik 1.4.2 has no --threads/--ram options; before 2026-12-11 those were passed and
+       ignored, so runs 1-3 used ilastik's defaults: min(node cores, 8) threads, node RAM cache.)
      - Produces a clean 32-bit foreground probability map (<movie_id>_Probabilities.tif)
        scoring each voxel from 0.0 (background/haze) to 1.0 (mitochondrion).
   2. Stage 4B (Instance Splitting: separating TOUCHING mitochondria):
@@ -75,21 +77,17 @@ def build_ilastik_command(
     project_file: Path,
     mito_norm_path: Path,
     raw_out_path: Path,
-    num_threads: int,
-    ram_mb: int,
 ) -> list:
     """
     Headless ilastik command line. ilastik's 'tif' export is 2D-only and 'multipage tiff' is
     3D-only, so a (T, Z, Y, X, C) probability volume must use an N-D format; 'numpy' (.npy) needs
     no extra Python dependency to read. The axis order is forced so the loader never guesses.
     """
-    # --threads and --ram prevent ilastik's LazyFlow backend from spawning 64+ threads on a shared node
+    # Threads and RAM are set through the environment (ilastik_environment), not options.
     return [
         ilastik_bin,
         "--headless",
         f"--project={project_file}",
-        f"--threads={num_threads}",
-        f"--ram={ram_mb}",
         "--export_source=Probabilities",
         "--output_format=numpy",
         "--output_axis_order=tzyxc",
@@ -116,6 +114,14 @@ def load_ilastik_probabilities(raw_out_path: Path, fg_idx: int, expected_tzyx: T
     return prob
 
 
+def ilastik_environment(num_threads: int, ram_mb: int) -> dict:
+    """The current environment plus ilastik's thread and cache-memory limits (the only way ilastik
+    1.4.2 accepts them; it reads LAZYFLOW_THREADS and LAZYFLOW_TOTAL_RAM_MB at start-up)."""
+    env = dict(os.environ)
+    env["LAZYFLOW_THREADS"] = str(int(num_threads))
+    env["LAZYFLOW_TOTAL_RAM_MB"] = str(int(ram_mb))
+    return env
+
 def run_stage4a_ilastik(
     mito_norm_path: Path,
     raw_out_path: Path,
@@ -128,9 +134,10 @@ def run_stage4a_ilastik(
     Executes headless ilastik with explicit thread and RAM limits to respect SLURM cgroups.
     Writes the raw (T, Z, Y, X, C) probabilities to raw_out_path (.npy).
     """
-    cmd = build_ilastik_command(ilastik_bin, project_file, mito_norm_path, raw_out_path, num_threads, ram_mb)
-    print(f"[STAGE 4A] Running ilastik headless ({num_threads} threads, {ram_mb} MB RAM)...")
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+    cmd = build_ilastik_command(ilastik_bin, project_file, mito_norm_path, raw_out_path)
+    print(f"[STAGE 4A] Running ilastik headless (LAZYFLOW_THREADS={num_threads}, LAZYFLOW_TOTAL_RAM_MB={ram_mb})...")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+                          env=ilastik_environment(num_threads, ram_mb))
     if proc.returncode != 0 or not raw_out_path.exists():
         print(f"[WARN] ilastik execution failed (exit {proc.returncode}): {proc.stderr.strip()}", file=sys.stderr)
         return False
