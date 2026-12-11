@@ -344,7 +344,7 @@ if has_stage 4 && [[ "${NEED4}" -eq 0 ]]; then
     echo "[STAGE 4] Skipped: $(marker_path 4) matches the current config/code/ilastik project."
 fi
 if [[ "${NEED4}" -eq 1 ]]; then
-    echo "[STAGE 4] Two-Stage Hybrid Segmentation (ilastik + Cellpose 2D/Z-stitch)..."
+    echo "[STAGE 4] Two-Stage Hybrid Segmentation (ilastik + seeded 3D watershed; Cellpose if stage4 engine says so)..."
     python3 "${SCRIPT_DIR}/run_hybrid_segmentation.py" \
         --config "${CONFIG_PATH}" --movie-id "${MOVIE_ID}" --work-dir "${WORK_DIR}"
     write_marker 4 "${HASH4}"
@@ -353,7 +353,7 @@ if has_stage 5 && [[ "${NEED5}" -eq 0 ]]; then
     echo "[STAGE 5] Skipped: $(marker_path 5) matches the current config/code."
 fi
 if [[ "${NEED5}" -eq 1 ]]; then
-    echo "[STAGE 5A] Sparse LAP Tracking (gap closing, fission, fusion)..."
+    echo "[STAGE 5A] Sparse LAP Tracking (gap closing; split/merge links off unless enabled in the config)..."
     python3 "${SCRIPT_DIR}/run_trackmate_sparse_lap.py" \
         --config "${CONFIG_PATH}" --movie-id "${MOVIE_ID}" --work-dir "${WORK_DIR}"
     echo "[STAGE 5B] SNT & MitoLandscape 4D Subcellular Profiling..."

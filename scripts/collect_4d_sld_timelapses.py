@@ -801,6 +801,21 @@ def write_channel_sidecar(meta: SeriesMetadata, ometiff_path: Path) -> Path:
     return side
 
 
+def flush_to_storage(path: Path) -> None:
+    """
+    Forces a written file onto the file server (fsync) before the job reports it.
+    On NFS (scr30) the compute node may otherwise keep the tail of the file in its memory after the
+    job ends and send it only when another node first looks at the file. The file's mtime then
+    changes after the planner has fingerprinted it, and Stage 3 re-runs for no reason (example
+    test, 2026-12-09). The unsent data also counted against the extraction job's memory.
+    """
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def extract_4d_series_to_ometiff(
     meta: SeriesMetadata,
     output_dir: Path,
@@ -852,9 +867,10 @@ def extract_4d_series_to_ometiff(
             None,
         )
 
+    flush_to_storage(out_path)
     size_gb = round(out_path.stat().st_size / (1024 ** 3), 4)
     sha = compute_sha256(out_path) if compute_checksum else None
-    return True, f"Extracted: {out_path.name} ({size_gb:.3f} GB)", size_gb, sha
+    return True, f"Extracted:{out_path.name} ({size_gb:.3f} GB)", size_gb, sha
 
 
 def copy_qualifying_sld(

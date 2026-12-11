@@ -188,7 +188,7 @@ DEFAULT_HPC_RUN: Dict[str, Any] = {
                   "extract_labels": ["MITO"], "files_per_scan_shard": 5},
     "scan": {"cpus": 1, "mem_gb": 4, "time": "00:30:00"},
     "merge": {"cpus": 1, "mem_gb": 2, "time": "00:15:00"},
-    "extract": {"cpus": 2, "mem_gb": 6, "sec_per_gb": 115, "sec_base": 300, "time_unknown": "04:00:00"},
+    "extract": {"cpus": 2, "mem_gb": 8, "sec_per_gb": 115, "sec_base": 300, "time_unknown": "04:00:00"},
     "aggregate": {"cpus": 1, "mem_gb": 4, "time": "00:30:00"},
     "size_classes": {"names": ["S", "M", "L"], "edges_gb": [2.0, 8.0], "large_class": "L"},
     "model": {
@@ -244,6 +244,20 @@ def git_head(repo_dir: Path) -> str:
     """Current git HEAD SHA of the repo, or 'nogit'."""
     out = run_cmd(["git", "-C", str(repo_dir), "rev-parse", "HEAD"])
     return out.strip() if out else "nogit"
+
+
+def git_uncommitted(repo_dir: Path) -> Tuple[Optional[List[str]], str]:
+    """
+    Files that differ from HEAD (`git status --porcelain` lines, untracked included) and the SHA-256 of
+    `git diff HEAD` ("" when clean). With git_sha these say exactly which code a run used.
+    Returns (None, "") outside a git repository.
+    """
+    status = run_cmd(["git", "-C", str(repo_dir), "status", "--porcelain"])
+    if status is None:
+        return None, ""
+    lines = [line for line in status.splitlines() if line.strip()]
+    diff = run_cmd(["git", "-C", str(repo_dir), "diff", "HEAD"]) or ""
+    return lines, (sha256_bytes(diff.encode()) if diff else "")
 
 
 def file_fingerprint(path: Optional[Path]) -> str:
@@ -761,7 +775,7 @@ def overlay_executed_manifest(dry_man: "Manifest", executed_path: Path) -> None:
 
 
 def init_manifest_provenance(man: Manifest, run_dir: Path, config: Path, repo: Path, dry_run: bool) -> None:
-    """Fills/refreshes run-level provenance (git SHA, config hashes)."""
+    """Fills/refreshes run-level provenance (git SHA, uncommitted changes, config hashes)."""
     text = config.read_text(encoding="utf-8")
     d = man.data
     d.setdefault("created", datetime.datetime.now(datetime.timezone.utc).isoformat())
@@ -770,6 +784,7 @@ def init_manifest_provenance(man: Manifest, run_dir: Path, config: Path, repo: P
     d["dry_run"] = dry_run
     d["repo"] = str(repo)
     d["git_sha"] = git_head(repo)
+    d["git_uncommitted"], d["git_diff_sha256"] = git_uncommitted(repo)
     d["config_path"] = str(config)
     d["config_sha256"] = sha256_bytes(text.encode())
     d["hpc_run_sha256"] = sha256_bytes(top_level_blocks(text).get("hpc_run", "").encode())

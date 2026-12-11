@@ -59,7 +59,7 @@ stage3_preprocessing:
     padding_z_um: 2.0           # Pad 2 slices above/below cell in Z
 
   cytosolic_roi_gate:
-    enabled: true               # Isolates single-cell glial territory (Baldwin et al., 2025; Negri et al., 2025)
+    enabled: true               # Isolates single-cell glial territory (Rodriguez Salazar et al., 2025; Negri et al., 2025)
     gaussian_sigma_xy_px: 2.0
     gaussian_sigma_z_px: 1.0
     threshold_method: "Triangle" # Triangle thresholding captures dim radial shafts
@@ -155,7 +155,7 @@ stage5_tracking_and_mitolandscape:
   3. **3D Auto-Crop Around Registered Cell**:
      * Compute maximum projection across $T$ of registered `imp_cell`, smooth with Gaussian ($\sigma_{xy}=2, \sigma_z=1$), apply `Triangle` threshold, and find 3D bounding box $[x_{\min}:x_{\max}, y_{\min}:y_{\max}, z_{\min}:z_{\max}]$.
      * Pad bounding box by `padding_xy_um` and `padding_z_um`, crop both `imp_mito` and `imp_cell`, and store `crop_origin_px` and `crop_origin_um` in `<movie_id>_provenance.json`.
-  4. **Cytosolic 3D Masking ([Baldwin et al., 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/); [Negri et al., 2025](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full))**:
+  4. **Cytosolic 3D Masking ([Rodriguez Salazar et al., 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC11527035/); [Negri et al., 2025](https://www.frontiersin.org/journals/cell-and-developmental-biology/articles/10.3389/fcell.2025.1668779/full))**:
      * From the time-averaged projection of registered `imp_cell` (or per-frame if process remodels), apply 3D Gaussian filter ($\sigma_{xy}=2.0, \sigma_z=1.0$), binarize via `Triangle` threshold, and retain the largest 3D connected component (`scipy.ndimage.label` / `MorphoLibJ`) as `mask_cell_exact` (saved as `<movie_id>_cell_mask.tif` for Module 4).
      * Dilate `mask_cell_exact` by $r = \lceil 1.5 / \Delta xy \rceil$ pixels in $X,Y$ and $1$ slice in $Z$ to create `mask_cell_dilated`.
      * Multiply `imp_mito[t]` by `mask_cell_dilated` so extracellular autofluorescence is set to `0`.

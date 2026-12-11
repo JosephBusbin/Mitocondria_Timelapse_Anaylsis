@@ -19,6 +19,10 @@ All throttles, size classes and model numbers live in the `hpc_run:` block of `p
 
 ---
 
+## First test: the example file
+
+Before a full run, try the whole chain on one real file. `/sciclone/data10/jbusbin/mito_pipeline/EXAMPLE_COPY_test_data/` holds a labelled copy of one 2020 `.sld` with three 4D series, the run 3 settings, run 3's results for those series and a comparison script. Its `README_THIS_IS_A_COPY.md` lists every command (about 1 h on bora). On 2026-12-09 both this driver and the Snakemake front-end reproduced run 3 on it (largest difference 0.007 µm³ of total volume).
+
 ## 0. One-time setup for a run
 
 ```bash
@@ -110,7 +114,9 @@ bash scripts/submit_full_run.bash scan \
 ```bash
 bash scripts/submit_full_run.bash extract --execute
 ```
-- One task per qualifying `.sld` file: 2 cores, 6 GB, time sized from the largest file, at most **20 at once** (I/O throttle).
+- One task per qualifying `.sld` file: 2 cores, 8 GB (6 GB until 2026-12-09; peak use always equals the request because it includes file cache, so 8 GB is a margin, not a measured need), time sized from the largest file, at most **20 at once** (I/O throttle).
+- Each file is forced onto the file server (`fsync`) before the task reports it. Without this, scr30 (NFS) kept the end of the last file on the compute node and changed its timestamp later, which made Stage 3 re-run for that movie.
+- **Wait until extraction has finished** (`status`) before the canary. For one 7.5 GB `.sld` it takes about 30 min.
 - Files that already exist are skipped and SHA-256 checksums are written. The checksums are merged into `<run>/extract/merged/extracted_checksums.sha256`.
 - **Check:** `cd $MITO_RAW_ROOT && sha256sum -c <run>/extract/merged/extracted_checksums.sha256` (run it inside a short `srun` job if the list is long), and that `<run>/scan/merged/movie_list.txt` points to files that now exist.
 
@@ -121,7 +127,8 @@ bash scripts/submit_full_run.bash canary --execute
 - Stage 3 only, on about 10 movies picked across the size classes **S** (< 2 GB uncompressed), **M** (2–8 GB) and **L** (≥ 8 GB, run on hima CPU nodes, never on GPU nodes). The largest movie of each class is always included.
 - It measures real memory and time. The `stage3` phase reads the measurements from `sacct` and rescales the model.
 - **Check:**
-  - `python3 scripts/qc_pipeline_outputs.py` on the canary movies. Which QC status did each get: PASS, QC_WARNING, or FAIL_NO_SIGNAL (exit 3, expected for dark constructs)?
+  - The QC status of each canary movie: PASS, QC_WARNING, or FAIL_NO_SIGNAL (exit 3, expected for dark constructs). Per movie, inside `srun` with the venv:
+    `python3 scripts/qc_pipeline_outputs.py --work-dir $MITO_SCRATCH_ROOT/<cohort>/<movie_id> --movie-id <movie_id> --config <config> --stages 3`
   - `bash scripts/submit_full_run.bash status --execute`.
 
 ### Human gate (between the canary and Stages 4–5)
@@ -161,10 +168,10 @@ bash scripts/submit_full_run.bash stage45 --execute
 bash scripts/submit_full_run.bash aggregate --execute
 ```
 - Runs `afterany` on every Stage 4–5 array. It writes the following to `<run>/results/` and copies them to `$MITO_OUTPUT_ROOT/_runs/$MITO_RUN_ID/`:
-  - `all_spots.csv`, `all_spots_profiled.csv`, `all_tracks.csv`, `all_edges.csv`, `all_remodeling_events.csv`, `all_process_profiles.csv`. Each row is tagged with `movie_id`, `cohort`, `protocol` (= `dt…_dz…_dxy…`) and `mito_label`.
+  - `all_spots.csv`, `all_spots_profiled.csv`, `all_tracks.csv`, `all_edges.csv`, `all_process_profiles.csv` (no fission/fusion table since 2026-12-08). Each row is tagged with `movie_id`, `cohort`, `protocol` (= `dt…_dz…_dxy…`) and `mito_label`.
   - `qc_dashboard.csv`, one row per movie:
     - Stage 3 QC status, raw contrast (σ), drift and SNR;
-    - objects per frame, tracks, fission and fusion counts;
+    - objects per frame and tracks;
     - `.done` times;
     - `sacct` runtime and peak memory per phase.
   - `failures.csv` (every unfinished movie with its reason) and `summary.json`.

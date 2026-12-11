@@ -1,0 +1,12 @@
+# Software versions of the pipeline environment that produced runs 1-3 (installed 2026-11-23 by
+# scripts/setup_hpc_env.bash; host names and paths removed). Python packages: mito4d_env_freeze.txt.
+installed_utc=2026-11-23T18:09:12+00:00
+python=Python 3.12.7
+java=openjdk version "11.0.25" 2024-10-15 LTS
+bftools=Version: 8.5.0
+slidebook6reader_url=https://sites.imagej.net/SlideBook/jars/bio-formats/SlideBook6Reader.jar-20250730183505
+slidebook6reader_sha256=aff865e406d708d8090772626668743121d5ada620d0710ac4f6a541469793b5
+ilastik=1.4.2
+mitolandscape_commit=45f32305265c302ccba4f65ca4f65668b993027d
+cellpose=3.1.1.3
+torch=2.15.0+cpu

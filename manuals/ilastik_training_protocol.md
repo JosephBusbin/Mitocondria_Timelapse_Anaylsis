@@ -481,13 +481,13 @@ These are rules of thumb for a decision you make, not automatic thresholds. Ever
    Change the comment at the end of that line to describe v4. Leave `foreground_class_index: 0` as it is. Do the same in any run-specific config you will reuse (for example a copy of `pipeline_config_mito_run1.yaml`).
 2. **What this triggers:** the `.ilp` (its SHA-256) and the `stage4_hybrid_segmentation` section are part of the Stage 4 hash (`compute_stage_hashes` in `scripts/plan_full_run.py`). So **Stages 4 and 5 re-run for every movie** the next time it is submitted. Stage 3 does not re-run.
 3. **Caveat for the mito_run1 movies:** mito_run1 finished before `keep_intermediates_after_complete` existed, so their Stage 3 `mito_norm.tif` files were deleted after Stage 5. Their Stage 3 `.done` markers are still valid, so the `stage3` phase skips them, while `stage45` stops each of them with *"Stage 3 intermediates were cleaned up ...; include stage 3 (--stages 3,4,5)"*. A full v4 rerun of those movies therefore needs Stage 3 regenerated. Plan that rerun with the agent, following `manuals/full_run_playbook.md`.
-4. Record the switch (date, old → new file, SHA-256 of v4) in the README changelog and `PROMPT_LOG.md`, or ask the agent to.
+4. Record the switch (date, old → new file, SHA-256 of v4) in `CHANGELOG.md` and `PROMPT_LOG.md`, or ask the agent to.
 
 ---
 
 ## Step 11: Reproducibility record
 
-Fill this in and save it as `bestman_mito_2d_v4_provenance.yaml` next to the `.ilp` in `$MITO_MODELS_DIR`, and paste it into the README changelog (or give it to the agent to record).
+Fill this in and save it as `bestman_mito_2d_v4_provenance.yaml` next to the `.ilp` in `$MITO_MODELS_DIR`, and paste it into `CHANGELOG.md` (or give it to the agent to record).
 
 ```yaml
 ilastik_classifier_provenance:

@@ -52,7 +52,7 @@ stage3_preprocessing:
     padding_z_um: 2.0           # Pad 2 slices above/below cell in Z
 
   cell_mask:                    # where the 3D cell mask (crop + gate + Stage 5 compartments) comes from
-    source: cell_channel        # cell_channel (default: cytosolic fill) | mito | auto
+    source: auto                # cell_channel (cytosolic fill) | mito | auto (used since run 1: also handles C=1 movies)
                                 #   mito : envelope of the time-averaged mito signal (also: C=1 movies)
                                 #   auto : cell channel unless its mask is fragmented (below), then mito;
                                 #          single-channel movies use mito. Per-movie override: the
@@ -67,7 +67,7 @@ stage3_preprocessing:
                                 # to 0.67 on one movie; sigma >= 1.5 was unstable
 
   cytosolic_roi_gate:
-    enabled: true               # Isolates single-cell glial territory (Baldwin et al., 2025; Negri et al., 2025)
+    enabled: true               # Isolates single-cell glial territory (Rodriguez Salazar et al., 2025; Negri et al., 2025)
     gaussian_sigma_xy_px: 2.0
     gaussian_sigma_z_px: 1.0
     threshold_method: "Triangle" # Triangle thresholding captures dim radial shafts
@@ -219,8 +219,8 @@ hpc_run:
   collector:                      # must be identical for scan and extract
     min_z: 15
     min_t: 10
-    min_c: 2                      # 1 also takes mito-only movies (needs stage3 cell_mask.source: auto|mito)
-    short_min_t: 0                # >0: also extract short time-lapses (short_min_t <= T < min_t, dt > 0) as
+    min_c: 1                      # 1 also takes mito-only movies (needs stage3 cell_mask.source: auto|mito)
+    short_min_t: 4                # >0: also extract short time-lapses (short_min_t <= T < min_t, dt > 0) as
                                   # analysis_tier "short" (morphology + short tracks; not pooled event rates)
     compression: "LZW"
     extract_labels: [MITO]        # mito_label values to extract; files with no label (filter off) always pass
@@ -236,7 +236,8 @@ hpc_run:
     time: "00:15:00"
   extract:
     cpus: 2                       # bfconvert JVM
-    mem_gb: 6
+    mem_gb: 8                     # was 6 until run 3. Peak RSS always equals the request (6.29 of 6 GB, 8.0 of 8 GB on
+                                  # 2026-12-09): it is file cache, not need. 8 GB is a cheap margin, not a fix.
     sec_per_gb: 115               # measured ~9 MB/s per bfconvert stream
     sec_base: 300                 # JVM start + showinf re-inspection of the file
     time_unknown: "04:00:00"      # request when the inventory is not merged yet (chained submission)
@@ -256,18 +257,18 @@ hpc_run:
     stage3_sec_per_gb: 65         # Stage 3 = 80-90 s for 1.2-1.4 GB raw, linear in size
     stage3_cpus: 1                # Stages 3 and 5 are single-threaded (job 703660: CPU time = wall time)
     stage45_cpus: 4               # ilastik threads + parallel watershed frames
-    stage45_mem_gb_per_gb: 2.75   # same per-movie arrays as Stage 3 (mito_norm, probabilities, labels)
-    stage45_mem_gb_base: 1.5      # + ilastik/LazyFlow overhead
-    stage45_mem_per_worker_frame: 8.0  # each parallel watershed worker holds ~8x one frame of one channel
+    stage45_mem_gb_per_gb: 2.0    # same per-movie arrays as Stage 3 (mito_norm, probabilities, labels)
+    stage45_mem_gb_base: 8.0      # + ilastik/LazyFlow overhead (run 2: S 39 GB, M 63 GB asked; peaks about 25, 50 GB)
+    stage45_mem_per_worker_frame: 4.0  # memory per parallel watershed worker, in frames of one channel
     ilastik_sec_per_channel_gb: 290    # S20: ~3 min for 10 frames (0.62 GB mito channel) ...
     ilastik_thread_saturation: 4       # ... speed-up assumed linear up to 4 threads, flat beyond
     watershed_sec_per_channel_gb: 74   # 7-10 s per frame on S39 (0.115 GB per mito frame)
     stage5_sec: 60                # Stage 5 ~1 min
     default_size_t: 10            # used when the inventory has no SizeT for a movie
     default_size_c: 2
-    time_factor: 2.0              # time request = 2x predicted ...
+    time_factor: 8.0              # time request = 8x predicted (2.0 x mito_run1's canary refit of 4) ...
     min_time_min: 10              # ... at least 10 min
-    mem_factor: 1.5               # memory request = 1.5x predicted ...
+    mem_factor: 2.625             # memory request = 2.625x predicted (1.5 x mito_run1's canary refit of 1.75) ...
     min_mem_gb: 2                 # ... at least 2 GB
     refit_min_scale: 0.5          # canary refit may shrink the model at most 2x ...
     refit_max_scale: 4.0          # ... and grow it at most 4x

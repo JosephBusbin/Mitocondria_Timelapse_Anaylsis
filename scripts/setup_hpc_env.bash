@@ -303,7 +303,8 @@ fi
 module load python/3.12.7 2>/dev/null || true
 source "${ENV_PREFIX}/bin/activate"
 export MITO_TOOLS_DIR="\${MITO_TOOLS_DIR:-${TOOLS_DIR}}"
-source "${SCRIPT_DIR}/mito_env.bash"
+# Another user's clone wins when MITO_REPO_DIR is set; otherwise the clone that ran this setup.
+source "\${MITO_REPO_DIR:-$(dirname "${SCRIPT_DIR}")}/scripts/mito_env.bash"
 # Java recorded at install time; system Java differs between dev (1.8) and compute nodes (11),
 # so fall back to whatever 'java' is on PATH if that directory is absent on this node.
 if [[ -x "${JAVA_HOME_USED}/bin/java" ]]; then

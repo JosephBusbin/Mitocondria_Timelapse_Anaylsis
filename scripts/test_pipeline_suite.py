@@ -60,6 +60,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Tuple
@@ -1485,7 +1486,14 @@ class TestFullRunOrchestration(unittest.TestCase):
             import yaml
             with open(REPO_ROOT / "pipeline_config.yaml", encoding="utf-8") as f:
                 self.assertEqual(p.deep_merge(p.DEFAULT_HPC_RUN, yaml.safe_load(f)["hpc_run"]), hpc)
-        model, cls = hpc["model"], hpc["size_classes"]
+        # The repository config carries run 3's production scaling (mito_run1's canary refit applied:
+        # time x4, memory x1.75; Stage 4-5 memory from run 2's peaks). The formulas below are checked on
+        # the code's built-in model, which keeps the 2026-11-24 seed measurements.
+        prod = hpc["model"]
+        self.assertEqual((prod["time_factor"], prod["mem_factor"]), (8.0, 2.625))
+        self.assertEqual((prod["stage45_mem_gb_per_gb"], prod["stage45_mem_gb_base"],
+                          prod["stage45_mem_per_worker_frame"]), (2.0, 8.0, 4.0))
+        model, cls = p.DEFAULT_HPC_RUN["model"], hpc["size_classes"]
         self.assertEqual([p.size_class(g, cls["edges_gb"], cls["names"]) for g in (0.5, 1.99, 2.0, 7.9, 8.0, 50)],
                          ["S", "S", "M", "M", "L", "L"])
         s39 = p.Movie(entry="x", path="/r/2025/S39.ome.tif", gb=1.38, size_t=6, size_c=2, size_source="inventory")
@@ -1917,6 +1925,78 @@ class TestFullRunOrchestration(unittest.TestCase):
         rev.write_text(head + "1,a,goood,good,real,y,\n")
         with self.assertRaises(SystemExit):
             agg.load_review(rev)
+
+    @unittest.skipIf(sys.platform.startswith("win"), "fake bfconvert is a shell script")
+    def test_09j_extraction_flushes_each_file_to_storage(self):
+        """Each extracted OME-TIFF is fsync'ed before the job reports it. On NFS (scr30) the compute node
+        otherwise kept the tail of the last file in memory after the job ended; the file's mtime then
+        changed when another node first looked at it, and Stage 3 re-ran (example test, 2026-12-09)."""
+        out = self.tmp / "out"
+        bfconvert = self.tmp / "bfconvert"
+        # The fake bfconvert writes a few bytes to its last argument (the output path).
+        bfconvert.write_text('#!/bin/sh\nfor last; do :; done\nprintf "II*fake" > "$last"\n')
+        bfconvert.chmod(0o755)
+        meta = sld_mod.SeriesMetadata(
+            cohort_year="2020", sld_path=str(self.tmp / "a.sld"), sld_filename="a.sld", sld_file_size_gb=0.1,
+            series_index=0, series_name="cell_t1", size_x=8, size_y=8, size_z=20, size_c=1, size_t=12,
+            pixel_type="uint16", bits_per_pixel=16, phys_size_x_um=0.16, phys_size_y_um=0.16,
+            phys_size_z_um=1.0, time_interval_s=11.7, estimated_uncompressed_gb=0.1, is_4d_timelapse=True,
+            calibration_complete=True, extracted_ometiff_relpath="c/a__S00_cell_t1.ome.tif")
+        synced_inodes = []
+        real_fsync = os.fsync
+
+        def recording_fsync(fd):
+            synced_inodes.append(os.fstat(fd).st_ino)
+            real_fsync(fd)
+
+        with mock.patch.object(sld_mod.os, "fsync", side_effect=recording_fsync):
+            ok, msg, _, _ = sld_mod.extract_4d_series_to_ometiff(meta, out, str(bfconvert), dict(os.environ))
+        self.assertTrue(ok, msg)
+        written = out / meta.extracted_ometiff_relpath
+        self.assertIn(written.stat().st_ino, synced_inodes)
+
+    def test_09k_extract_memory_covers_measured_peak(self):
+        """Extraction's peak memory always equals its request (6.29 of 6 GB, then 8.0 of 8 GB on 2026-12-09):
+        the excess is file cache, not need. Both the built-in default and the repository config ask for
+        8 GB as a margin."""
+        p = self.plan
+        self.assertGreaterEqual(p.DEFAULT_HPC_RUN["extract"]["mem_gb"], 8)
+        self.assertGreaterEqual(p.load_hpc_run(REPO_ROOT / "pipeline_config.yaml")["extract"]["mem_gb"], 8)
+
+    def test_09l_manifest_records_uncommitted_changes(self):
+        """git_sha alone does not say which code ran if files were edited but not committed. The manifest
+        lists them (git status --porcelain) and hashes `git diff HEAD`, so a run can be traced exactly."""
+        p = self.plan
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        repo = self.tmp / "repo_dirty"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        (repo / "stage.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(git + ["add", "stage.py"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "init"], check=True)
+        config = self.tmp / "cfg_dirty.yaml"
+        config.write_text("hpc_run:\n  account: x\n", encoding="utf-8")
+
+        clean = p.Manifest(self.tmp / "man_clean.json")
+        p.init_manifest_provenance(clean, self.tmp / "run_clean", config, repo, dry_run=True)
+        self.assertEqual(clean.data["git_uncommitted"], [])
+        self.assertEqual(clean.data["git_diff_sha256"], "")
+
+        (repo / "stage.py").write_text("x = 2\n", encoding="utf-8")
+        dirty = p.Manifest(self.tmp / "man_dirty.json")
+        p.init_manifest_provenance(dirty, self.tmp / "run_dirty", config, repo, dry_run=True)
+        self.assertEqual(dirty.data["git_uncommitted"], [" M stage.py"])
+        diff = subprocess.run(["git", "-C", str(repo), "diff", "HEAD"], stdout=subprocess.PIPE,
+                              text=True, check=True).stdout
+        self.assertEqual(dirty.data["git_diff_sha256"], p.sha256_bytes(diff.encode()))
+
+        nogit = p.Manifest(self.tmp / "man_nogit.json")
+        plain = self.tmp / "not_a_repo"
+        plain.mkdir()
+        p.init_manifest_provenance(nogit, self.tmp / "run_nogit", config, plain, dry_run=True)
+        self.assertIsNone(nogit.data["git_uncommitted"])
 
 
 def ndimage_com(vol) -> Tuple[float, float, float]:

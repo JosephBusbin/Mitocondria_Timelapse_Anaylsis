@@ -659,9 +659,11 @@ def main() -> int:
     with open(prov_path, "w", encoding="utf-8") as f:
         json.dump(prov, f, indent=2)
 
+    # Split/merge links are off by default (fission/fusion out of scope, 2026-12-08); report them only if any.
+    events = f" ({n_fiss} split, {n_fuse} merge links)" if (n_fiss or n_fuse) else ""
     print(
         f"[SUCCESS] Tracking completed for {args.movie_id}: "
-        f"{num_tr} tracks, {num_sp} spots, {num_ed} links ({n_fiss} fissions, {n_fuse} fusions)."
+        f"{num_tr} tracks, {num_sp} spots, {num_ed} links{events}."
     )
     return 0
 
