@@ -102,5 +102,6 @@ Special thanks go to:
 
 - Professor Geoffrey Zahn, for an abundance of teaching and guidance; this project was conducted to fulfill the course requirements for APSC 424: Supercomputing.
 - Professor Bestman, for sourcing the data, patient explanation, and phenomenal support throughout the project.
+- William & Mary High Performance Computing support, for their help with the cluster.
 
 The authors acknowledge William & Mary Research Computing for providing computational resources and/or technical support that have contributed to the results reported within this paper. URL: https://www.wm.edu/it/rc
