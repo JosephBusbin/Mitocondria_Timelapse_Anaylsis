@@ -1,331 +1,397 @@
-# Windows Lab Workstation Guide: 4D SlideBook (.sld) Extraction
+# Lab PC Guide: Selecting and Sending SlideBook Files to SciClone
 
-This manual provides step-by-step instructions for extracting, validating, and staging 4D mitochondrial time-lapse data from proprietary 3i SlideBook (`.sld` / `.sldy`) microscope containers on a local Windows lab computer.
+This guide covers the Windows lab PC side of the pipeline. You find the mitochondria movies on a backup drive by file name, remove duplicate copies, and send them to SciClone with Globus. Then you send the records that explain them. Extraction to OME-TIFF and all analysis run on SciClone (`manuals/full_run_playbook.md`).
 
----
+It follows the route used for the 2026 archive transfer. The commands are the ones that ran then, with lab-specific values replaced by placeholders. Extracting on the lab PC is still possible and is described in Appendix A.
 
-## Overview & Architecture
-
-- **Goal**: Convert multi-gigabyte raw SlideBook containers into losslessly compressed 16-bit OME-TIFF hyperstacks (`.ome.tif`), extract dimensional metadata, compute SHA-256 transfer checksums, and prepare batch manifests for W&M SciClone HPC.
-- **Zero Administrator Privileges**: The setup installs exclusively into user-space (`%LOCALAPPDATA%\mito_pipeline_tools`). It **never** modifies the Windows Registry, global system variables, or administrative directories.
-- **Native 3i SlideBook 6/7 Support**: Uses 3i's official `SlideBook6Reader.jar` and `SBReadFile.dll` so you can read both monolithic `.sld` files and streamed `.sldy` datasets without requiring commercial SlideBook software or companion folders.
-
----
-
-## Step 1: Open PowerShell and Navigate to the Repository
-
-1. Press `Windows Key + R`, type `powershell`, and press `Enter`.
-2. Navigate to your project folder:
-   ```powershell
-   cd "$env:USERPROFILE\path\to\Mitocondria_Timelapse_Anaylsis"
-   ```
-   *(Replace `path\to` with wherever you cloned the repository, e.g. `Documents\GitHub`.)*
+**Ground rules**
+- Nothing is ever written to the backup drive. All outputs go to a results folder on the lab PC's own disk, and Globus gets read-only access to the drive.
+- No administrator rights are needed. The tools install into your user folder (`%LOCALAPPDATA%\mito_pipeline_tools`) and change no system settings.
+- Run every step in **one** PowerShell window, from the repository's top folder (the one that contains `scripts` and `config`). If you open a new window, repeat Step 2.
 
 ---
 
-## Step 2: Perform a Dry Run of the Environment Setup
+## What you need
 
-Before downloading or configuring anything, verify what the setup script will do:
+| Item | Why | Where it comes from |
+|---|---|---|
+| This repository | the file-name filter and the setup script | GitHub (clone, or download the ZIP) |
+| `scripts\construct_classifier.py` and `config\construct_lexicon.json` | the filter and its word lists; the lexicon must stay in `config\` next to `scripts\` | inside the repository |
+| Python 3.9 or newer | runs the filter (standard library only) | the environment from `setup_lab_windows.ps1`, or any installed Python |
+| The lab's plasmid table (CSV) | the filter looks plasmid IDs up in it | the lab's copy |
+| A W&M account with SciClone access, and write access to the lab's storage | destination of the transfer | W&M Research Computing |
+| Globus Connect Personal | makes the lab PC a Globus collection | globus.org |
 
+---
+
+## Step 1: Set up the PC (once, 5–15 min)
+
+**1a. Open PowerShell** normally (not "Run as administrator") and allow scripts for this window only (resets when the window closes):
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+**1b. Get the code.** Go to your copy of the repository and update it:
+```powershell
+cd "$env:USERPROFILE\path\to\Mitocondria_Timelapse_Anaylsis"
+git pull
+```
+No git on the PC: download the repository as a ZIP from GitHub, unzip it and `cd` into that folder. Then check that both lines print `True`:
+```powershell
+Test-Path .\scripts\construct_classifier.py
+Test-Path .\config\construct_lexicon.json
+```
+
+**1c. Install the tools.** A dry run shows what will be installed without downloading anything; the second command installs:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup_lab_windows.ps1 -DryRun
-```
-
-### Expected Output
-The script will report:
-- Whether an existing Java runtime (e.g., from FIJI) was found, or if the portable Temurin JRE 17 (~42 MB) will be downloaded.
-- The Bio-Formats version (`8.5.0` by default) and CLI tools (`showinf.bat` / `bfconvert.bat`) target location.
-- The `SlideBook6Reader.jar` target location (`...\mito_pipeline_tools\readers\`).
-- Isolated Python 3.12 virtual environment destination (`mito4d_env`).
-- Confirmation that no files were downloaded or modified (`[DRY-RUN]`).
-
----
-
-## Step 3: Run the Full Environment Setup
-
-Run the setup script to provision the isolated local extraction stack:
-
-```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup_lab_windows.ps1
 ```
+The script reuses an existing Java (pass `-FijiDir "C:\Fiji.app"` to use Fiji's) or downloads a portable Java 17. It installs Bio-Formats `bftools` 8.5.0, 3i's `SlideBook6Reader.jar` (needed: Bio-Formats' built-in SlideBook reader crashes on SlideBook 6 files) and a Python 3.12 environment. It ends with a `[SUCCESS]` banner listing Python, Java, Bio-Formats and the 3i reader.
 
-> [!TIP]
-> If FIJI is installed on the computer (for example at `C:\Fiji.app`), you can specify `-FijiDir "C:\Fiji.app"` to reuse its bundled Java runtime directly:
-> ```powershell
-> powershell -ExecutionPolicy Bypass -File .\scripts\setup_lab_windows.ps1 -FijiDir "C:\Fiji.app"
-> ```
-
-### What Happens Automatically
-1. **TLS 1.2 Enforcement**: Enables secure downloads from Adoptium, Open Microscopy Environment (OME), and GitHub.
-2. **Directory Creation**: Creates `%LOCALAPPDATA%\mito_pipeline_tools`.
-3. **Java Setup**: Reuses existing Java or downloads portable Eclipse Temurin JRE 17.
-4. **Bio-Formats & 3i Reader**: Installs `bftools` 8.5.0 (upgrading an older 7.3.0 install in place) and downloads `SlideBook6Reader.jar` from 3i's official repository into `...\mito_pipeline_tools\readers\`. The jar lives outside `bftools\` so future upgrades never delete it; a jar left in `bftools\` by an older setup is moved automatically. The reader is still required: Bio-Formats' built-in SlideBook reader crashes on SlideBook 6 `.sld` files.
-   - Pin a different version with `-BfToolsVersion 8.4.0`, or a newer 3i jar with `-SbReaderUrl <url>`.
-5. **Python Virtual Environment**: Uses portable `uv` to create a lightweight Python 3.12 venv.
-6. **Verification**: Generates `activate_mito4d.ps1` and runs verification checks.
-
-Look for the final success banner:
-```text
-======================================================================
-[SUCCESS] Local .sld extraction environment verified!
-  Python      : PYTHON_OK:3.12.7
-  Java Home   : ...\mito_pipeline_tools\jre\jdk-17.0.21+9-jre
-  Bio-Formats : bftools 8.5.0 (...\mito_pipeline_tools\bftools)
-  3i Reader   : ...\mito_pipeline_tools\readers\SlideBook6Reader.jar (reads SlideBook 6 .sld and 7 .sldy)
-======================================================================
-```
-
----
-
-## Step 4: Activate the Extraction Environment
-
-In your PowerShell window, dot-source the activation script:
-
+**1d. Activate the environment** in every new window. Keep the leading **dot and space**; without them PowerShell only prints the path:
 ```powershell
 . "$env:LOCALAPPDATA\mito_pipeline_tools\activate_mito4d.ps1"
+python --version
 ```
-
-You should see:
-```text
-[OK] Activated mito4d_env | Java: ... | bftools 8.5.0 | 3i SlideBook6Reader
-```
-
-> [!IMPORTANT]
-> Keep the leading **dot and space** (`. `). Without them, PowerShell just prints the quoted path back to you and nothing is activated. `$env:LOCALAPPDATA` expands to your own `C:\Users\<you>\AppData\Local`, so the same line works for every user.
-
-> [!NOTE]
-> This activation sets `JAVA_HOME`, `BF_JAVA_HOME`, `BF_CP`, and updates `PATH` **only for the current PowerShell window**. It leaves all system-wide settings completely untouched.
+Expected: `Python 3.12.7` (any 3.9+ works for the filter). The activation changes `PATH` and Java settings for this window only.
 
 ---
 
-## Step 5: Perform a Dry-Run Extraction
+## Step 2: Set the paths (every new window)
 
-Test discovery on your raw SlideBook data without writing multi-gigabyte images to disk:
+Edit the drive letter and the plasmid table path, then run the block. Use the backup drive's letter, or the top folder that holds the movies (e.g. `"F:\SlideBook_data\"`).
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+. "$env:LOCALAPPDATA\mito_pipeline_tools\activate_mito4d.ps1"
 
+$Drive   = "F:\"
+$Plasmid = "$env:USERPROFILE\Desktop\Plasmid_Primer_List_Bestman_Lab.csv"
+$Out     = "$env:USERPROFILE\Desktop\mito_filter_results"
+
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+"Drive=[$Drive]  Plasmid=[$Plasmid]  Out=[$Out]"
+Test-Path $Drive
+Test-Path $Plasmid
+```
+All three brackets must show a path and both `Test-Path` lines must print `True`. If a later command complains about a missing argument, print the bracket line again: an empty bracket means this step was not run in this window.
+
+---
+
+## Step 3: Classify every file on the drive by name (seconds to minutes)
+
+The filter reads file and folder **names** only; it never opens the movies. Details: `manuals/construct_filter_guide.md`.
+```powershell
+python scripts\construct_classifier.py --plasmid-csv $Plasmid --scan-dir $Drive --out $Out
+```
+Count the labels and the raw SlideBook files, then look the results over in Excel:
+```powershell
+$all = Import-Csv "$Out\mito_classification.csv"
+$all | Group-Object label | Select-Object Count, Name
+($all | Where-Object { $_.rel_path -match '\.sldy?$' }).Count
+Invoke-Item "$Out\mito_classification.csv"
+Invoke-Item "$Out\mito_review.csv"
+```
+`MITO` and `REVIEW` files are sent. `MITO_PHOTOACTIVATABLE` files are left out on purpose (see the filter guide), and `NOT_MITO` files are skipped. A file with `red_mito_flag = TRUE` is sent normally; the flag only matters for channel order later.
+
+---
+
+## Step 4: Find duplicate copies (1–5 min)
+
+The same movie is often stored in several folders. Paste all four lines together:
+```powershell
+Get-ChildItem $Drive -Recurse -File -Include *.sld -ErrorAction SilentlyContinue |
+  Group-Object Name, Length | Where-Object Count -gt 1 |
+  ForEach-Object { $_.Group.FullName; "" } |
+  Set-Content "$Out\duplicates.txt"
+(Get-Content "$Out\duplicates.txt" | Where-Object { $_ }).Count
+```
+Each block in `duplicates.txt` is one movie stored in several places. Do not delete anything; Step 5 sends one copy of each.
+
+---
+
+## Step 5: Build the transfer lists (1–5 min)
+
+**5a. Total size and companion folders.** SlideBook movies recorded in "streamed" mode keep their pixel data in a folder next to the `.sld` (`<name>_data`, `<name>.sld_Files`, `<name>_Files` or `<name>.dir`). This block adds up the size and reports how many such folders the kept files have:
+```powershell
+$keep = Import-Csv "$Out\mito_classification.csv" |
+        Where-Object { $_.label -in 'MITO','REVIEW' -and $_.rel_path -match '\.sldy?$' }
+$bytes = 0
+$nComp = 0
+$lines = foreach ($r in $keep) {
+  $p = Join-Path $Drive $r.rel_path
+  $rel = $r.rel_path -replace '\\','/'
+  if (Test-Path $p -PathType Container) {
+    "--recursive `"$rel`" `"$rel`""
+    $bytes += (Get-ChildItem $p -Recurse -File | Measure-Object Length -Sum).Sum
+  } else {
+    "`"$rel`" `"$rel`""
+    $bytes += (Get-Item $p).Length
+  }
+  $stem = [IO.Path]::GetFileNameWithoutExtension($p)
+  $dir = Split-Path $p
+  foreach ($c in "${stem}_data", "$stem.sld_Files", "${stem}_Files", "$stem.dir") {
+    $cp = Join-Path $dir $c
+    if (Test-Path $cp -PathType Container) {
+      $crel = $cp.Substring($Drive.Length) -replace '\\','/'
+      "--recursive `"$crel`" `"$crel`""
+      $bytes += (Get-ChildItem $cp -Recurse -File | Measure-Object Length -Sum).Sum
+      $nComp++
+    }
+  }
+}
+$lines | Set-Content -Encoding ascii "$Out\globus_batch.txt"
+"{0} movies (+{1} companion folders), {2:N1} GB to transfer" -f $keep.Count, $nComp, ($bytes / 1GB)
+```
+If it reports **0 companion folders** (as on the lab's drive in 2026), use the lists from 5b. If it reports some, the lists from 5b do not include them: send `globus_batch.txt` (which does) instead, after removing duplicates from it by hand.
+
+**5b. Remove duplicates and split the list into MITO, REVIEW and a small PILOT.** Paste the whole block at once:
+```powershell
+$keep = Import-Csv "$Out\mito_classification.csv" |
+        Where-Object { $_.label -in 'MITO','REVIEW' -and $_.rel_path -match '\.sldy?$' }
+$rows = foreach ($r in $keep) {
+  $p = Join-Path $Drive $r.rel_path
+  $isDir = Test-Path $p -PathType Container
+  if ($isDir) { $size = (Get-ChildItem $p -Recurse -File | Measure-Object Length -Sum).Sum }
+  else { $size = (Get-Item $p).Length }
+  [pscustomobject]@{ label = $r.label; rel = ($r.rel_path -replace '\\','/'); name = (Split-Path $p -Leaf); size = $size; isDir = $isDir }
+}
+# keep ONE copy of each (same file name + same size): the shortest path wins
+$unique = $rows | Group-Object name, size | ForEach-Object { $_.Group | Sort-Object { $_.rel.Length }, rel | Select-Object -First 1 }
+$dupes = $rows.Count - @($unique).Count
+function Write-Batch($items, $file) {
+  $items | ForEach-Object {
+    if ($_.isDir) { "--recursive `"$($_.rel)`" `"$($_.rel)`"" } else { "`"$($_.rel)`" `"$($_.rel)`"" }
+  } | Set-Content -Encoding ascii $file
+}
+$mito   = @($unique | Where-Object label -eq 'MITO')
+$review = @($unique | Where-Object label -eq 'REVIEW')
+$pilot  = @($mito | Sort-Object size | Select-Object -First 8)
+Write-Batch $mito   "$Out\batch_MITO.txt"
+Write-Batch $review "$Out\batch_REVIEW.txt"
+Write-Batch $pilot  "$Out\batch_PILOT.txt"
+"duplicates removed: $dupes"
+"MITO   : {0} movies, {1:N1} GB" -f $mito.Count,   (($mito   | Measure-Object size -Sum).Sum / 1GB)
+"REVIEW : {0} movies, {1:N1} GB" -f $review.Count, (($review | Measure-Object size -Sum).Sum / 1GB)
+"PILOT  : {0} movies, {1:N2} GB" -f $pilot.Count,  (($pilot  | Measure-Object size -Sum).Sum / 1GB)
+```
+Note the four printed lines. The pilot is the 8 smallest MITO files, sent first to test the whole route.
+
+---
+
+## Step 6: Set up Globus (once, about 10 min)
+
+**6a. Install the Globus command-line tool** into the lab environment with `uv` (installed by the setup script), then check it:
+```powershell
+$uv = (Get-Command uv.exe -ErrorAction SilentlyContinue).Source
+if (-not $uv) { $uv = "$env:LOCALAPPDATA\mito_pipeline_tools\uv\uv.exe" }
+& $uv pip install --python "$env:LOCALAPPDATA\mito_pipeline_tools\envs\mito4d_env\Scripts\python.exe" globus-cli
+globus version
+```
+
+**6b. Globus Connect Personal (the lab PC side).** Install it from globus.org, log in with your W&M account and give the PC collection a name. Then, under **Options > Access**:
+- add the backup drive;
+- **untick "Writable"**, so Globus can read the drive but never change it;
+- leave "Shareable" unticked.
+
+Keep Globus Connect Personal running and stop the PC from sleeping while transfers run (**Settings > System > Power > Screen and sleep > Never**).
+
+**6c. Log in and find both collections.** `globus login` opens a browser; use your W&M account. Another short login may be asked for the first time you list SciClone.
+```powershell
+globus login
+$SRC = (globus endpoint local-id).Trim()                 # the lab PC collection
+globus endpoint search "William & Mary"                  # find the SciClone collection
+$DST = "12fac654-ff13-46fd-b31e-52d2efbcbdd3"            # "W&M RC/HPC/IO Collection" (check it in the search output)
+```
+
+**6d. Set the roots and check both ends.** Globus names Windows drives `/C/`, `/F/` and so on; use the same drive as `$Drive`. Send the movies to the **lab group's** storage, not to a personal folder, so the whole lab can use them:
+```powershell
+$SRCROOT = "/F/"
+$DSTROOT = "/sciclone/scr10/<lab_group>/bestman_lab_data/archive/"
+"SRC=[$SRC] DST=[$DST] SRCROOT=[$SRCROOT] DSTROOT=[$DSTROOT]"
+globus ls "$($SRC):$SRCROOT"
+globus ls "$($DST):/sciclone/scr10/<lab_group>/bestman_lab_data/"
+```
+The first command lists the drive's top folders; the second must list `archive/`. If it says permission denied, stop: your account is not yet in the lab group.
+
+---
+
+## Step 7: Pilot transfer (minutes)
+
+Every transfer is encrypted, verified by checksum and safe to restart:
+```powershell
+globus transfer "$($SRC):$SRCROOT" "$($DST):$DSTROOT" --batch "$Out\batch_PILOT.txt" --sync-level checksum --verify-checksum --encrypt --label "mito_pilot"
+```
+It prints a Task ID. Wait for it (Ctrl+C stops the waiting, not the transfer), then check the result:
+```powershell
+globus task wait <TASK-ID> --timeout 3600 --polling-interval 60
+globus task show <TASK-ID>
+```
+When it says `SUCCEEDED`, scan the 8 files on SciClone (the `scan` phase in `manuals/full_run_playbook.md`): are they readable, do they hold 4D series, are the year folders right? Send the bulk lists only after that check.
+
+> If a transfer to the wrong destination is already running, cancel it before starting the right one: `globus task list --limit 5`, then `globus task cancel <TASK-ID>`.
+
+---
+
+## Step 8: Bulk transfers (hours)
+
+**MITO list first:**
+```powershell
+globus transfer "$($SRC):$SRCROOT" "$($DST):$DSTROOT" --batch "$Out\batch_MITO.txt" --sync-level checksum --verify-checksum --encrypt --label "mito_bulk_MITO"
+```
+**Then the REVIEW list.** Check it has the expected number of lines first:
+```powershell
+(Get-Content "$Out\batch_REVIEW.txt" | Measure-Object -Line).Lines
+globus transfer "$($SRC):$SRCROOT" "$($DST):$DSTROOT" --batch "$Out\batch_REVIEW.txt" --sync-level checksum --verify-checksum --encrypt --label "mito_bulk_REVIEW"
+```
+Sending REVIEW files and deciding about them on SciClone afterwards (with `mito_review.csv` and an overrides file) is simpler than deciding on the lab PC.
+
+Check progress with `globus task show <TASK-ID>`, `globus task list --limit 5` or at app.globus.org > Activity. A transfer is finished when the status is `SUCCEEDED` and `Faults` and `Subtasks Failed` are 0.
+
+While transfers run:
+- keep Globus Connect Personal running, the PC awake and the drive connected under the same letter;
+- if a transfer is interrupted, run the same command again: with `--sync-level checksum`, files that already arrived intact are skipped.
+
+---
+
+## Step 9: Send the records (a few minutes)
+
+**9a. The filter results and the plasmid table.** These record exactly what was selected and why. Look at the size first (a few MB), then copy the folder and the table into a dated folder on SciClone:
+```powershell
+$Stamp = Get-Date -Format "yyyy-MM-dd"
+$Dest  = "<username>@dev.sciclone.wm.edu:/sciclone/scr10/<lab_group>/bestman_lab_data/manifests"
+Get-ChildItem $Out -Recurse | Measure-Object -Property Length -Sum | Select-Object Count, Sum
+scp -r "$Out" "$Dest/lab_pc_filter_results_$Stamp"
+scp $Plasmid "$Dest/lab_pc_filter_results_$Stamp/"
+```
+
+**9b. The drive's small text records** (notes, logs, spreadsheets under 20 MB), which can explain the movies later. Look at what exists:
+```powershell
+$Ext = "*.txt","*.log","*.csv","*.xls","*.xlsx","*.doc","*.docx","*.rtf","*.md","*.ini","*.xml","*.json"
+Get-ChildItem $Drive -Recurse -File -Include $Ext -ErrorAction SilentlyContinue |
+  Where-Object { $_.Length -lt 20MB -and $_.FullName -notmatch '\$RECYCLE|System Volume Information' } |
+  Group-Object Extension | Select-Object Count, Name
+```
+Copy them to the PC (read-only on the drive), keeping the folder structure:
+```powershell
+$Notes = "$env:USERPROFILE\Desktop\lab_records_$Stamp"
+robocopy $Drive $Notes *.txt *.log *.csv *.xls *.xlsx *.doc *.docx *.rtf *.md *.ini *.xml *.json /S /MAX:20000000 /XD '$RECYCLE.BIN' 'System Volume Information' /R:0 /W:0 /NP /LOG:"$Notes.robocopy.log"
+Get-ChildItem $Notes -Recurse -File | Measure-Object -Property Length -Sum | Select-Object Count, Sum
+```
+(`/S` = subfolders, skipping empty ones; `/MAX:20000000` = skip files over 20 MB; `/R:0 /W:0` = do not retry locked files; `/LOG` = a list of every file copied.)
+
+Send them, by Globus (preferred for thousands of files: it reports every failure and can be re-run) or by `scp`:
+```powershell
+scp -r "$Notes" "$Dest/lab_records_$Stamp"
+scp "$Notes.robocopy.log" "$Dest/lab_records_$Stamp/"
+```
+
+> **Check the count after any `scp -r`.** `scp` stops a folder at the first file it cannot send and reports only `failed to upload directory ...`, even when the progress lines reached 100%. In 2026 this left out 102 of 3,674 record files. Compare the number of files on SciClone (`find <folder> -type f | wc -l`) with the count printed above, and re-send any folder that is short.
+
+---
+
+## Step 10: Clean up the lab PC
+
+After everything has arrived and been checked on SciClone:
+1. `globus logout`.
+2. Globus Connect Personal > Options > Access: remove the backup drive.
+3. Delete the results folder (`$Out`), the copied records (`$Notes`) and any notes with commands from the Desktop; they are now on SciClone.
+4. Close the PowerShell window; the environment changes end with it.
+
+---
+
+## For scale: the 2026 transfer
+
+| What | Result |
+|---|---|
+| Backup drive | 10.9 TB, 8.66 TB used |
+| Files classified | 29,969 (`MITO` 4,739, `REVIEW` 4,445, `MITO_PHOTOACTIVATABLE` 2,044, `NOT_MITO` 18,741); 1,366 of them `.sld` |
+| Duplicate `.sld` paths on the drive | 189; 13 duplicates removed from the kept list |
+| Companion folders | 0 (every movie was a single `.sld` file) |
+| Sent | MITO 223 movies, 1,450.9 GB, about 73 MB/s, about 6 h; REVIEW 322 movies, 1.73 TB, about 34 MB/s, 14 h overnight; 0 faults |
+| Records | about 3,600 small files, 0.3 GB; 102 of them did not arrive through `scp` (see Step 9) |
+
+Things seen on the drive:
+- `.sld` files of about 197 KB hold only SlideBook's settings header, with no images and no hidden data folder (checked). On SciClone they get the status `EMPTY_SLIDE_HEADER_ONLY` and are ignored.
+- Names ending in `.sld.TMP` are unfinished saves and are not selected (the filter keeps only `.sld` and `.sldy`). Names containing `corrupt` are not filtered out by name; if they are labelled `MITO` or `REVIEW` they are sent, and the health audit on SciClone decides whether they can be read.
+
+---
+
+## Appendix A: Extracting on the lab PC (optional)
+
+The pipeline normally extracts on SciClone. On the lab PC, the same script (`collect_4d_sld_timelapses.py`) converts the qualifying 4D series to compressed 16-bit OME-TIFF, with checksums for the transfer. Activate the environment first (Step 1d).
+
+**A1. Dry run** (finds the 4D series, writes the inventory, extracts nothing):
 ```powershell
 python scripts\collect_4d_sld_timelapses.py "data\practice" "data\test_output" --mode extract-ometiff --dry-run
 ```
+It prints a summary: files scanned, series inspected, qualifying 4D series (default criteria `SizeZ >= 15, SizeT >= 10, SizeC >= 2`), the estimated size, and the files it wrote (`sld_4d_inventory.csv`, `sld_health_audit.csv`, `movie_list.txt`, `extraction_provenance.json`).
 
-### Expected Output Summary
-```text
-Using 3i SlideBook native reader JAR: ...\readers\SlideBook6Reader.jar
-Found 1 valid SlideBook container(s) (7.67 GB total raw container size).
-Filtering criteria: SizeZ >= 15, SizeT >= 10, SizeC >= 2
-Using Java runtime: ...\jre\jdk-17.0.21+9-jre
-
---- Scan & Manifest Summary ---
-Total .sld files scanned          : 1 (7.67 GB)
-Unparseable or skipped files      : 0 of 1 candidate(s)
-Total internal series inspected   : 49
-Qualifying 4D time-lapse series   : 1 across 1 .sld file(s)
-Estimated uncompressed 4D data    : 1.15 GB (~0.63 GB with lossless LZW)
-Inventory CSV saved to            : data\test_output\sld_4d_inventory.csv
-File health audit saved to        : data\test_output\sld_health_audit.csv
-SLURM array list saved to         : data\test_output\movie_list.txt (relative paths; resolved against $MITO_RAW_ROOT)
-Checkpoint 2 provenance saved to  : data\test_output\extraction_provenance.json
-
---- File Health by Cohort Year ---
-  2025: total=1 (OK_4D=1)
-
-Extracting 1 qualifying 4D series to LZW-compressed .ome.tif...
-  [OK] [DRY-RUN] Would extract series 20 -> data\test_output\05feb2025obf01avc01-B__S20_05feb2025avc01obf01-B_t2r_-_4.ome.tif
-
-Completed extraction: 0.00 GB written to data\test_output
-```
-
-Notice that Series #20 ($Z=49, T=10, C=2$) was identified as qualifying 4D data, while non-qualifying 2D snaps and projections were safely skipped.
-
----
-
-## Step 6: Perform Full Extraction with SHA-256 Checksums
-
-Execute the real extraction to convert the qualifying 4D series into compressed OME-TIFF files:
-
+**A2. Extraction with checksums:**
 ```powershell
 python scripts\collect_4d_sld_timelapses.py "data\practice" "data\test_output" --mode extract-ometiff --checksum
 ```
+Besides the `.ome.tif` files it writes `extracted_checksums.sha256`. After sending the files to SciClone, run `sha256sum -c extracted_checksums.sha256` there to confirm nothing changed in transit.
 
-### Expected Output
-```text
-Extracting 1 qualifying 4D series to LZW-compressed .ome.tif...
-  [OK] Extracted: 05feb2025obf01avc01-B__S20_05feb2025avc01obf01-B_t2r_-_4.ome.tif (0.456 GB)
+`movie_list.txt` holds paths **relative** to the raw OME-TIFF root, so the same list works wherever the data lands; the SciClone jobs resolve them against `$MITO_RAW_ROOT`. Pass `--hpc-raw-root <path>` (or set `MITO_RAW_ROOT`) to write absolute paths instead.
 
-Completed extraction: 0.46 GB written to data\test_output
-```
-
-The script will write the following files to `data\test_output`:
-1. `05feb2025obf01avc01-B__S20_05feb2025avc01obf01-B_t2r_-_4.ome.tif` (the extracted 4D hyperstack)
-2. `extracted_checksums.sha256` (cryptographic SHA-256 hash list for HPC transfer auditing)
-3. `sld_4d_inventory.csv` (complete metadata inventory for all 49 internal series)
-4. `sld_health_audit.csv` (one row per `.sld` file found: status, size, header bytes, error summary)
-5. `movie_list.txt` & `movie_list_2025.txt` (SLURM job array manifests for SciClone HPC)
-6. `extraction_provenance.json` (machine, OS, tool version, reader jar, and parameter audit record)
-
-> [!NOTE]
-> `movie_list.txt` entries are written **relative** to the raw OME-TIFF root (e.g. `2025\...ome.tif` becomes `2025/...ome.tif`) so the same list works wherever the data lands on SciClone. The HPC job resolves them against `$MITO_RAW_ROOT`. To write absolute paths instead, pass `--hpc-raw-root /sciclone/data10/<storage>/raw_ometiff` (or set `MITO_RAW_ROOT` before running).
-
----
-
-## Step 7: Verify Hyperstack & Checksum Integrity
-
-### A. Inspect Hyperstack Dimensions with Bio-Formats
-Run `showinf.bat -nopix` to confirm that all 980 planes and dimensional calibrations are intact:
-
+**A3. Check one file:**
 ```powershell
-showinf.bat -nopix "data\test_output\05feb2025obf01avc01-B__S20_05feb2025avc01obf01-B_t2r_-_4.ome.tif"
-```
-
-Look for these critical lines in the output:
-- `Checking file format [OME-TIFF]`
-- `Image count = 980` ($49 \times 10 \times 2$)
-- `Width = 952`, `Height = 664`
-- `SizeZ = 49`, `SizeT = 10`, `SizeC = 2`
-- `Dimension order = XYCZT (certain)`
-- `Pixel type = uint16`
-- `Metadata complete = true`
-
-### B. Verify the SHA-256 Checksum
-Compute the hash with PowerShell and compare it with the entry in `extracted_checksums.sha256`:
-
-```powershell
-Get-FileHash -Algorithm SHA256 "data\test_output\05feb2025obf01avc01-B__S20_05feb2025avc01obf01-B_t2r_-_4.ome.tif" | Format-List Hash
+showinf.bat -nopix "data\test_output\<file>.ome.tif"
+Get-FileHash -Algorithm SHA256 "data\test_output\<file>.ome.tif" | Format-List Hash
 Get-Content "data\test_output\extracted_checksums.sha256"
 ```
+`showinf` should report `OME-TIFF`, the expected `SizeZ`, `SizeT`, `SizeC`, `uint16` pixels and `Metadata complete = true`. The hash must match the line in the checksum file (PowerShell prints it in upper case).
 
-The hash output by `Get-FileHash` must match the corresponding line in `extracted_checksums.sha256`:
-```text
-Hash : CF0F3644A2B30743D3C7C9CAB9027AC4E406168DBCB690F871D61B19BAD90F6C
+> **Why two extractions of the same series have different checksums:** Bio-Formats writes a new random UUID into each OME-TIFF header. The pixels are identical; the checksum file is for checking the transfer, not for comparing extractions.
 
-extracted_checksums.sha256:
-cf0f3644a2b30743d3c7c9cab9027ac4e406168dbcb690f871d61b19bad90f6c  05feb2025obf01avc01-B__S20_05feb2025avc01obf01-B_t2r_-_4.ome.tif
-```
-*(PowerShell displays hexadecimal letters in uppercase, while sha256 manifests use lowercase; they are identical).*
+**A4. Tests.** `python scripts\test_pipeline_suite.py -v` checks the extraction code. Tests that need the SciClone analysis packages are skipped on the lab PC.
 
-> [!NOTE]
-> **Why do hashes differ between fresh extractions?**
-> The OME-TIFF standard requires Bio-Formats to embed a unique UUID (`UUID="urn:uuid:..."`) into the OME-XML header of each newly created container. Because this UUID is randomly generated upon each extraction run, a newly generated TIFF will have a unique whole-file SHA-256 hash. The pixel buffers, z-slices, and dimensions remain 100% bitwise identical.
->
-> **The real purpose of `extracted_checksums.sha256`:**
-> Once you transfer or `rsync` your extracted `.ome.tif` files from the lab PC to SciClone HPC, run:
-> ```bash
-> sha256sum -c extracted_checksums.sha256
-> ```
-> on the HPC to verify that **zero bits were corrupted or dropped during network transit**.
+### Options
 
----
-
-## Step 8: Run the Test Suite
-
-Run the automated unit and integration tests to verify your environment:
-
-```powershell
-python scripts\test_pipeline_suite.py -v
-```
-
-### Expected Result
-```text
-test_01_sld_metadata_and_safety: ok
-test_01b_criteria_thresholds: ok
-test_01c_companion_dirs: ok
-test_01d_sanitize_and_size_estimation: ok
-test_01e_live_sld_inspection_if_available: ok
-test_01f_checksum_generation_and_verification: ok
-test_01g_extract_ometiff_dry_run: ok
-test_01h_skip_existing_files: ok
-test_01i_health_audit_prefilter_statuses: ok
-test_01j_error_classification_uses_raw_stderr: ok   (the fake-showinf half is skipped on Windows)
-test_01k_movie_list_entries_relative_or_absolute: ok
-... (tests 02-02e skipped: require numpy + tifffile) ...
-... (tests 03-08 skipped: require HPC analysis packages) ...
-
-Ran 22 tests
-OK (skipped=12)
-```
+| Scenario | Flag | Use |
+|---|---|---|
+| Short time-lapses | `--min-t 5` | Extract series with fewer than 10 frames. |
+| One channel only | `--min-c 1` | Extract movies with a single fluorophore. |
+| Thinner Z-stacks | `--min-z 10` | Accept fewer Z-planes. |
+| Other compression | `--compression Deflate` | Deflate instead of LZW. |
+| Re-extract | `--overwrite` | Existing files are otherwise skipped in seconds. |
+| Copy raw files | `--mode copy-sld` | Stage the `.sld` and its companion folders instead of converting. |
+| Mito movies only | `--plasmid-csv <table.csv>` | Classify by file name before opening; only `MITO` files are inspected (others get `SKIPPED_NOT_MITO`). See `manuals/construct_filter_guide.md`. |
+| Classify but keep everything | `--plasmid-csv ... --mito-filter report` | Adds the label columns to the inventory without skipping anything. |
+| Apply review decisions | `--mito-overrides <overrides.csv>` | CSV `pattern,label,note`; the first matching pattern wins on every later scan. |
 
 ---
 
-## Advanced Options & Common Scenarios
+## Appendix B: Unreadable files and their status codes
 
-| Scenario | Command Flag | Example Use Case |
-| :--- | :--- | :--- |
-| **Short Time-Lapses ($T < 10$)** | `--min-t 5` | Extracts shorter acquisitions (e.g., Series #39 with $T=6$). |
-| **Single-Channel Acquisitions** | `--min-c 1` | Extracts movies with only one fluorophore (e.g., mito-GFP alone, Series #30). |
-| **Smaller Z-Stacks** | `--min-z 10` | Permits thinner z-stacks. |
-| **Alternative Compression** | `--compression Deflate` | Deflate (gzip) compression instead of standard LZW. |
-| **Re-extract / Overwrite** | `--overwrite` | Forces re-extraction of previously extracted files. *(By default, existing files are safely skipped in seconds).* |
-| **Copy Raw Files Instead** | `--mode copy-sld` | Stages the raw `.sld` container and companion folders instead of converting to TIFF. |
-| **Mito movies only** | `--plasmid-csv "D:\path\Plasmid_Primer_List_Bestman_Lab.csv"` | Classifies every `.sld` by file name **before** Bio-Formats opens it. Only files labelled `MITO` are inspected and extracted; the rest get health status `SKIPPED_NOT_MITO`. Writes `mito_classification.csv` + `mito_review.csv`. See `manuals/construct_filter_guide.md`. |
-| **Classify but keep everything** | `--plasmid-csv ... --mito-filter report` | Adds `mito_label`, `mito_fp`, `mito_color`, `red_mito_flag` columns to the inventory without skipping anything. |
-| **Apply your review decisions** | `--mito-overrides "D:\path\mito_overrides.csv"` | CSV `pattern,label,note`; the first matching pattern wins over the heuristics on every future scan. |
-
----
-
-> **Recommended first pass on a new archive**: run `--mode scan-only --plasmid-csv ...` and open `mito_review.csv`. Write overrides for the `REVIEW` files (high-priority rows first), then extract. Movies flagged `red_mito_flag = TRUE` carry the mito label in the red channel; set `channel_mito`/`channel_cell` accordingly in `pipeline_config.yaml` before running them.
-
-## Step 9: Understanding & Troubleshooting Lab Archive Warnings
-
-When running `collect_4d_sld_timelapses.py` on real laboratory hard drives containing years of microscopy data, you may see warnings such as:
+On a real archive (on the lab PC or on SciClone), some files cannot be read, for example:
 ```text
-[WARN] [SLIDEBOOK_IMAGE_RECORDS_ERR] Skipping aborted_experiment.sld (0.1 MB): Corrupted Image Records / aborted acquisition (likely aborted capture or companion folder missing)
+[WARN] [SLIDEBOOK_IMAGE_RECORDS_ERR] Skipping aborted_experiment.sld (0.1 MB): Corrupted Image Records / aborted acquisition
 ```
-or a Bio-Formats exit code 1 with:
-```text
-Exception in thread "main" java.lang.AssertionError: Failed with exception: The file is not a valid SlideBook document. Problem reading the Image Records.
-    at loci.formats.in.SlideBook6Reader.openFile(Native Method)
-```
+This is the script's guard working: one bad file is recorded and skipped, so it does not stop a multi-hour batch. 3i's reader reports it when a file has a header but its **Image Records** table (the index of acquisitions, channels and planes) cannot be read. Usual causes:
+1. **Aborted acquisitions** (most common): the capture was cancelled, SlideBook crashed or the disk filled, so the table was never written.
+2. **Missing companion folders**: a streamed recording was copied without its `_data` / `.sld_Files` folder.
+3. **Stubs and lock files**: 0-byte files and temporary names (`~$name.sld`, `.~name.sld`). Files under 64 KB and temporary names are skipped without being opened.
+4. **SlideBook has the file open**, which locks it.
 
-### Is This an Error in the Script?
-**No.** The script is working exactly as designed. The warning is the error-handling guard doing its job: trapping unreadable or corrupted files so that a single bad acquisition does **not** crash your multi-hour batch extraction.
-
-### What Causes This on a Lab Microscope PC?
-3i's native C++ reader (`SBReadFile.dll`) throws this assertion when the file header exists, but the internal **Image Records table** (the metadata catalog indexing acquisitions, channels, and planes) cannot be read. On physical lab PCs, this typically stems from four real-world situations:
-
-1. **Aborted Acquisitions (Most Common)**:
-   When an experiment is canceled mid-run, if SlideBook crashes, if the laser shutter fails, or if the drive fills up, SlideBook writes the initial file header but never finalizes the Image Records table. The file remains on disk as a truncated stub.
-2. **Orphaned Streamed Containers (Missing Companion Folders)**:
-   When recording in "Streamed to Disk" mode, SlideBook saves metadata in `filename.sld` and raw pixel records in an adjacent companion folder (`filename_data` or `filename.sld_Files`). If a user copied only the `.sld` file and left the companion folder behind on another drive, `SBReadFile.dll` cannot find the image records.
-3. **Zero-Byte Stubs & Temporary Lock Files**:
-   Microscope workstations accumulate temporary lock files (e.g., `.~filename.sld`, `~$filename.sld`) or 0-byte files from crashed sessions. The pipeline automatically pre-filters files `< 64 KB` and temp prefixes to save processing time.
-4. **SlideBook Is Currently Open**:
-   If SlideBook 6 is running with the file open, Windows places a write lock on the file, preventing the Bio-Formats reader from accessing the Image Records.
-
-### How to Inspect Unreadable Files
-The script records **every** `.sld`/`.sldy` file it finds, readable or not, in one audit spreadsheet. This replaces the older `unparseable_sld_files.csv`.
-```text
-data\test_output\sld_health_audit.csv
-```
-Columns:
-- `cohort_year`, `rel_path`, `sld_filename`: where the file sits in the archive
-- `file_size_mb`, `modified_utc`: size and last-modified time
-- `has_companion_dirs`: whether a `_data` / `.sld_Files` / `_Files` / `.dir` folder sits next to it
-- `magic_hex`, `is_null_header`: the first 16 bytes, and whether the first 4 KB are all zeros (a pre-allocated file from a crashed capture)
-- `status`: one of the values below
-- `total_series`, `qualifying_4d_series`: series counts when the file could be read
-- `error_summary`: the first 300 characters of the original Java error
+Every `.sld`/`.sldy` file found, readable or not, gets one row in `sld_health_audit.csv`: location (`cohort_year`, `rel_path`, `sld_filename`), `file_size_mb`, `modified_utc`, `has_companion_dirs`, the first bytes of the file (`magic_hex`, `is_null_header`), `status`, series counts and the first 300 characters of any error.
 
 | `status` | Meaning | What to do |
 | :--- | :--- | :--- |
-| `OK_4D` | Read successfully; contains qualifying 4D series | Nothing |
-| `OK_NON_4D` | Read successfully; no series meet the Z/T/C criteria | Nothing (or relax `--min-*`) |
+| `OK_4D` | Read; contains qualifying 4D series | Nothing |
+| `OK_NON_4D` | Read; no series meets the Z/T/C criteria | Nothing (or relax `--min-*`) |
 | `EMPTY_NO_IMAGES` | Readable container with zero images | Usually an empty session file |
 | `SKIPPED_STUB` | Smaller than 64 KB | Aborted or placeholder file |
-| `SKIPPED_TEMP_OR_LOCK` | Name starts with `~`, `.~`, `._`, `.#`, or `temp` (never opened) | Ignore; close SlideBook if it is still running |
-| `UNREADABLE_FILE` | Windows denied access to the file | Check permissions or locks |
-| `EMPTY_OR_NULL_FILE` | First 4 KB are all zeros | Crashed acquisition; the data is unrecoverable |
-| `EMPTY_SLIDE_HEADER_ONLY` | Unreadable `.sld` under 1 MB (typically ~197 KB): only SlideBook's settings header, no image records | Slide created but no images saved; nothing to recover, safe to ignore |
-| `SLIDEBOOK_IMAGE_RECORDS_ERR` | 3i reader could not read the Image Records table | See causes 1, 2, and 4 above |
-| `MISSING_SB6_READER` | Bio-Formats fell back to its built-in reader and crashed | `SlideBook6Reader.jar` was not found: re-run setup, then activate |
-| `JNI_OR_JAVA_ERR` | Native library, class-path, or out-of-memory failure | Re-run setup; try `--workers 1` |
-| `SLIDEBOOK_SESSION_CONCURRENCY_ERR` | 3i reader reported a file open/close conflict | Re-run with `--workers 1` |
+| `SKIPPED_TEMP_OR_LOCK` | Name starts with `~`, `.~`, `._`, `.#` or `temp` (never opened) | Ignore; close SlideBook if it is running |
+| `UNREADABLE_FILE` | Access denied | Check permissions or locks |
+| `EMPTY_OR_NULL_FILE` | First 4 KB are all zeros | Crashed acquisition; nothing to recover |
+| `EMPTY_SLIDE_HEADER_ONLY` | Unreadable `.sld` under 1 MB (typically about 197 KB): settings header only | Slide created but no images saved; ignore |
+| `SLIDEBOOK_IMAGE_RECORDS_ERR` | 3i reader could not read the Image Records table | See causes 1, 2 and 4 |
+| `MISSING_SB6_READER` | Bio-Formats fell back to its built-in reader and crashed | `SlideBook6Reader.jar` not found: re-run setup, then activate |
+| `JNI_OR_JAVA_ERR` | Native library, class-path or out-of-memory failure | Re-run setup; try `--workers 1` |
+| `SLIDEBOOK_SESSION_CONCURRENCY_ERR` | 3i reader reported an open/close conflict | Re-run with `--workers 1` |
 | `OME_XML_PARSE_ERR` | showinf output could not be parsed | Report it, with the file name |
 | `OTHER_ERR` | Anything else | Read `error_summary` |
 
-The same counts appear per cohort year at the end of the console output and under `health_audit_by_year` in `extraction_provenance.json`.
-
-To spot-check any suspect file:
-1. Open PowerShell and check its size:
-   ```powershell
-   Get-Item "C:\Path\To\file.sld" | Select-Object Name, Length
-   ```
-2. Try opening the file directly in the official 3i SlideBook software on the lab PC. If SlideBook itself fails to open the document, the file is confirmed damaged or aborted.
-3. Check whether an adjacent companion folder (`_data` or `.sld_Files`) exists on an external drive or backup.
+The counts per cohort year are printed at the end of the run and stored under `health_audit_by_year` in `extraction_provenance.json`. To check a suspect file by hand, look at its size (`Get-Item <file> | Select-Object Name, Length`), try opening it in SlideBook on the lab PC, and look for a companion folder on other drives.

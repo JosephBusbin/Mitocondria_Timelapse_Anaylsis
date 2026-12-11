@@ -563,6 +563,6 @@ When opening the [ilastik startup screen](https://www.ilastik.org/documentation/
 > - Plain thresholding of the probability map (Object Classification) merges organelles that share a continuous foreground region in a thin process. That is why a dedicated splitting step follows ilastik.
 > - The pipeline's **default splitter is now a seeded 3D watershed** (`engine: watershed`). **Cellpose remains a selectable option** (`engine: cellpose`) and uses a GPU automatically.
 > - On practice Series #39, stock Cellpose `cyto3` (a whole-cell model) covered only 18% of the mitochondrial foreground; the watershed covered 100%.
-> - The final choice will be made on a representative sample of real data: `manuals/future_task_representative_sample_validation.md`.
+> - Decided 2026-12-08: Cellpose was not used; every run used the watershed. The planned comparison on a random sample of real data was not done.
 >
 > **For training, this means a clean, well-separated probability map matters more than ever.** Paint `Background` in the dim gaps *between* touching mitochondria (Rule B), because that dip is where the watershed draws the boundary.

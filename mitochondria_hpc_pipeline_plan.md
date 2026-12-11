@@ -116,7 +116,7 @@ In Benchmark Figure 10 and Supplementary Figure S2 of **[MitoLandscape (Negri et
 >   - Cellpose `cyto3` (d = 8): 7 objects, 18% coverage, 45% of object area outside the mitochondria, 433 s. It missed every punctum along the process.
 > - **Suspected cause:** `cyto3` is a whole-cell model (objects about 30 px); mitochondria here are 2–6 px puncta and rods.
 > - **Implementation:** `engine: watershed` (h-maxima seeds, spacing in µm) is the default; `engine: cellpose` stays selectable and uses a GPU automatically.
-> - **Not yet decided:** the final choice will be made on a representative random sample of the real archive, comparing watershed vs stock and fine-tuned Cellpose (GPU) on hand-annotated touching mitochondria. See `manuals/future_task_representative_sample_validation.md`. If Cellpose fails there, it may be removed.
+> - **Not yet decided:** the final choice will be made on a representative random sample of the real archive, comparing watershed vs stock and fine-tuned Cellpose (GPU) on hand-annotated touching mitochondria. If Cellpose fails there, it may be removed.
 > - **Decided 2026-12-08 (user):** Cellpose skipped; every run used the watershed. The random-sample comparison was not done.
 
 ## Phase 5: Automated 4D Tracking & MitoLandscape Subcellular Profiling on HPC

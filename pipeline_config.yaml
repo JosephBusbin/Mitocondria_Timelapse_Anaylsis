@@ -119,8 +119,8 @@ stage4_hybrid_segmentation:
                                 # 7 objects (45% of their area outside mitochondria), 433 s on CPU, missed
                                 # all puncta along the process. Suspected cause: cyto3 is a whole-CELL model
                                 # (objects ~30 px, textured) while mitochondria are 2-6 px puncta/rods.
-                                # Re-evaluate on the representative real-data sample (manuals/
-                                # future_task_representative_sample_validation.md), incl. GPU + fine-tuned models.
+                                # Not re-evaluated: Cellpose was skipped on 2026-12-08 and every run
+                                # used the watershed.
     foreground_probability_threshold: 0.5 # Foreground = ilastik P > this; both engines work only inside it (+ margin)
     min_object_mean_probability: 0.5      # Drop instances whose mean ilastik P is below this (noise objects)
     min_volume_um3: 0.10        # Physical volume floor (~3 voxels at 0.19 x 0.19 x 1.0 um); was 0.05 (MitoLandscape),
@@ -167,7 +167,7 @@ stage5_tracking_and_mitolandscape:
     split_merge_max_intensity_ratio: 1.5 # Fission/fusion only if parent/(daughter1+daughter2) mito signal is in [1/1.5, 1.5]
     min_event_persistence_frames: 3      # Daughters/sources must persist >= N frames; split undone by a merge within N frames = flicker (removed).
                                          # Synthetic realistic benchmark (2026-11-24): 2 -> 25+38 predicted events, 3 -> 23+32, vs 3+3 true;
-                                         # crowded-region event calls remain unreliable (see manuals/future_task_representative_sample_validation.md)
+                                         # crowded-region event calls remain unreliable; fission/fusion is out of scope since 2026-12-08
     min_track_spots: 4          # Keep trajectories present in >= 4 timepoints
 
   snt_autotrace:

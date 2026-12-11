@@ -175,7 +175,7 @@ stage5_tracking_and_mitolandscape:
 > - Cellpose (below) remains available as `engine: cellpose` and uses a GPU automatically.
 > - **Purpose of Stage 4B under either engine:** split *touching* mitochondria that share one ilastik foreground region.
 > - On practice Series #39, stock `cyto3` covered 18% of the foreground (watershed 100%); it is a whole-cell model and mitochondria are 2–6 px.
-> - The final choice will be made on a representative real-data sample (`manuals/future_task_representative_sample_validation.md`). The Cellpose description below is kept for that option.
+> - Decided 2026-12-08: Cellpose was not used; every run used the watershed. The Cellpose description below is kept because the option still exists.
 
 * **Runtime**: Python 3.10+ on HPC GPU node (`cellpose>=3.0`, `tifffile`, `numpy`, plus `ilastik` binary).
 * **Exact Algorithmic Sequence**:

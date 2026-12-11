@@ -138,7 +138,7 @@ bash scripts/submit_full_run.bash canary --execute
    - **Validate the new model against the old one** in an isolated test run (protocol Step 9) before switching `project_file`.
    - Then **trial the model on one canary movie**: `bash scripts/run_pipeline_slurm.bash` via `srun` with `--stages 4`. Check that the log line `[STAGE 4A] Foreground (P > 0.5) covers X% of the cell mask` shows a minority (typically a few % to ~25%), not ~100%.
    - If Stage 4 exits with **code 5** (`FAIL_IMPLAUSIBLE_FOREGROUND`), the model calls most of the cell mitochondria. Retrain; do not override.
-2. **Validation sample**: plan the randomized sample as described in `manuals/future_task_representative_sample_validation.md`. Movies used for training must not be in the sample. The Cellpose comparison runs on the hima GPUs.
+2. **Validation sample**: not done. A random-sample comparison of the watershed and Cellpose was planned and then dropped on 2026-12-08 (every run used the watershed). If it is ever done, movies used for training must not be in the sample.
 
 ### Phase D: Stage 3 for every movie
 ```bash

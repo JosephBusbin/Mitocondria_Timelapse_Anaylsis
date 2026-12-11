@@ -11,3 +11,5 @@ scripts/test_pipeline_graphic.py
 .superpowers/
 # Agent operating rules: a link to the author's home folder, kept local (2026-12-11)
 AGENTS.md
+# Agent design and plan documents (working notes; the pipeline figure itself is in docs/images)
+docs/superpowers/
