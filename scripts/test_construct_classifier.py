@@ -27,7 +27,7 @@ import construct_classifier as cc  # noqa: E402
 CLI = SCRIPT_DIR / "construct_classifier.py"
 REAL_CSV = Path(os.environ.get(
     "MITO_PLASMID_CSV",
-    "/sciclone/data10/jbusbin/bestman_lab_data/Plasmid_Primer_List_Bestman_Lab.csv"))
+    f"/sciclone/data10/{os.environ.get('USER', '')}/bestman_lab_data/Plasmid_Primer_List_Bestman_Lab.csv"))
 
 HEADER = ["s", "sequenced? (date)", "does this plasmid make FP positive cells?", "glycerol stock?",
           "-20 DNA duplicate?", "addgene submission?", "plasmid ID", "name (Prom_GOI_3')",

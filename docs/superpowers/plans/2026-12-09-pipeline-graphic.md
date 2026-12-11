@@ -15,8 +15,8 @@
 - Printed capture information is limited to: voxel size, Z step, slices, frames, frame interval, channel (mito-EGFP), "Xenopus radial glia, spinning-disk, in vivo". No file name, date, construct or `t1`-style codes.
 - Tool names are honest: "Fast4DReg method (Python)", "TrackMate-style LAP tracker (Python)", "MitoLandscape method (Python)"; real programs by name: SlideBook, Bio-Formats (bftools), Globus, ilastik 1.4.2, Slurm.
 - Do not edit any existing pipeline script while the example tests run.
-- Heavy work only in a Slurm job (account `gzahn`, partition `batch`, `module load slurm/bora`); job files in `/sciclone/scr30/jbusbin/pipeline_graphic/`.
-- Output: `/sciclone/data10/jbusbin/mito_pipeline/run3_results/pipeline_graphic/pipeline_graphic.png`. Copy to `docs/images/` (GitHub) only after the user has seen it.
+- Heavy work only in a Slurm job (account `<account>`, partition `batch`, `module load slurm/bora`); job files in `/sciclone/scr30/<owner>/pipeline_graphic/`.
+- Output: `/sciclone/data10/<owner>/mito_pipeline/run3_results/pipeline_graphic/pipeline_graphic.png`. Copy to `docs/images/` (GitHub) only after the user has seen it.
 
 ## Review Focus
 - Stage 3 replay drifts from `preprocess_movie` (order or arguments change) -> the test compares the replay's final frame with `preprocess_movie` output on a synthetic movie, and the job stops on any mismatch with the stored `mito_norm`.
@@ -75,7 +75,7 @@ Layout: width 1600 px; left 40% step boxes, right 60% images; band colour strip 
 ### Task 3: Real figure, check by eye, documentation
 
 **Files:**
-- Create: `/sciclone/scr30/jbusbin/pipeline_graphic/graphic.sbatch` (1 cpu, 32 GB, 1 h; runs Task 1 `collect` on no. 22 then Task 2 `draw`)
+- Create: `/sciclone/scr30/<owner>/pipeline_graphic/graphic.sbatch` (1 cpu, 32 GB, 1 h; runs Task 1 `collect` on no. 22 then Task 2 `draw`)
 - Modify: `README.md` (tools list + changelog), `PROMPT_LOG.md`
 - Later, after the user's OK: `docs/images/pipeline_graphic.png` + README link
 

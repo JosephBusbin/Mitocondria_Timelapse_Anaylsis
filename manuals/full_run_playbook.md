@@ -21,7 +21,7 @@ All throttles, size classes and model numbers live in the `hpc_run:` block of `p
 
 ## First test: the example file
 
-Before a full run, try the whole chain on one real file. `/sciclone/data10/jbusbin/mito_pipeline/EXAMPLE_COPY_test_data/` holds a labelled copy of one 2020 `.sld` with three 4D series, the run 3 settings, run 3's results for those series and a comparison script. Its `README_THIS_IS_A_COPY.md` lists every command (about 1 h on bora). On 2026-12-09 both this driver and the Snakemake front-end reproduced run 3 on it (largest difference 0.007 µm³ of total volume).
+Before a full run, try the whole chain on one real file. `/sciclone/data10/<owner>/mito_pipeline/EXAMPLE_COPY_test_data/` holds a labelled copy of one 2020 `.sld` with three 4D series, the run 3 settings, run 3's results for those series and a comparison script. Its `README_THIS_IS_A_COPY.md` lists every command (about 1 h on bora). On 2026-12-09 both this driver and the Snakemake front-end reproduced run 3 on it (largest difference 0.007 µm³ of total volume).
 
 ## 0. One-time setup for a run
 

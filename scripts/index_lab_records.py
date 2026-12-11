@@ -29,10 +29,10 @@ Outputs (in --out-dir)
 Example
 -------
   python3 scripts/index_lab_records.py \
-      --records-dir /sciclone/scr10/jeblab/bestman_lab_data/manifests/lab_records_2026-12-02 \
-      --archive-dir /sciclone/scr10/jeblab/bestman_lab_data/archive \
+      --records-dir /sciclone/scr10/<lab_group>/bestman_lab_data/manifests/lab_records_2026-12-02 \
+      --archive-dir /sciclone/scr10/<lab_group>/bestman_lab_data/archive \
       --inventory   <run>/scan/merged/sld_4d_inventory.csv \
-      --out-dir     /sciclone/scr10/jeblab/bestman_lab_data/manifests/lab_records_index_2026-12-02
+      --out-dir     /sciclone/scr10/<lab_group>/bestman_lab_data/manifests/lab_records_index_2026-12-02
 """
 from __future__ import annotations
 

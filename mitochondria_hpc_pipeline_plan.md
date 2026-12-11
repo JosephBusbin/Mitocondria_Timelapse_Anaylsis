@@ -15,7 +15,7 @@
 > | 5B. MitoLandscape | SNT + MitoLandscape code, compartments, Strahler, occupancy | Own version of the method: cell body by distance transform, geodesic distance (scikit-fmm), 0.5 µm bins. SNT and the published code were not run. Reported: % in cell body, distance from it, direction of movement (14 cells). Not usable: apical/basal, endfoot, occupancy where the outline comes from mitochondria. Strahler order is not stored per mitochondrion. |
 > | 6. Return to the lab | Globus back to the lab PC | Not started; planned for later. |
 >
-> Checkpoint 5's scratch purge: partial cleanup on 2026-12-09; run records kept in `/sciclone/data10/jbusbin/mito_pipeline/run_records/`.
+> Checkpoint 5's scratch purge: partial cleanup on 2026-12-09; run records kept in `/sciclone/data10/<owner>/mito_pipeline/run_records/`.
 
 ## Overview & Guiding Principles
 

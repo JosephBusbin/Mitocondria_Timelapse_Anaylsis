@@ -14,7 +14,7 @@ For each selected movie this script
      voxel size and sha256 of every training stack.
 
 Run it on a compute node (it needs the mito4d venv and Stage 3 can use tens of GB):
-  srun -A gzahn -p batch -c 4 --mem=64G -t 04:00:00 bash -c \
+  srun -A <account> -p batch -c 4 --mem=64G -t 04:00:00 bash -c \
     'source $MITO_TOOLS_DIR/activate_mito4d.sh && python3 scripts/make_ilastik_training_sample.py ...'
 
 The selection file is a CSV with columns: movie_id,reason  (lines starting with # ignored).

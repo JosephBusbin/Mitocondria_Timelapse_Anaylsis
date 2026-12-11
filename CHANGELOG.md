@@ -17,7 +17,7 @@ Dated record of every change to this project, by the user and by AI agents: what
 - **2026-11-23 (commit `1b9bcfd`)**: Recovered and committed the previously missing `scripts/tiff_io.py`, plus two divergent drafts: `collect_4d_sld_timelapses_partial_update.py` and `setup_lab_windows_partial_update.ps1` (repo root).
 
 - **2026-11-30 → 2026-12-04 (user, lab PC + decisions)**:
-  - **Globus transfers to `/sciclone/scr10/jeblab/bestman_lab_data/archive`**: MITO (223 `.sld`) and REVIEW (322 `.sld`; task `8a775839-…`, 1.73 TB, 0 faults). The archive now holds 545 files / 3.0 TB.
+  - **Globus transfers to `/sciclone/scr10/<lab_group>/bestman_lab_data/archive`**: MITO (223 `.sld`) and REVIEW (322 `.sld`; task `8a775839-…`, 1.73 TB, 0 faults). The archive now holds 545 files / 3.0 TB.
   - **Uploads to `…/manifests/`**:
     - lab-PC filter results (MITO / REVIEW / PILOT lists, Globus batch, duplicates, classification of 29,969 rows);
     - `lab_records_2026-12-02/`, a robocopy of F: `.log/.txt/.csv/.xlsx/...`, partial: 102 long-path files not collected, deliberately not re-uploaded.
@@ -32,7 +32,7 @@ Dated record of every change to this project, by the user and by AI agents: what
   - Hand-sorting the REVIEW files is in progress.
 - **2026-12-08**: Reviewed all 73 completed run 2 movies by eye (`visual_check.csv`): 70 kept, 3 rejected. Cut fission/fusion from the project scope, because most events cannot be told apart by eye. Method, limits and results: `DATA_EXCLUSIONS.md`.
 - **2026-12-08 (decisions)**: skip Cellpose; exclude plasmid H d3 S46 and d5 S04 (edge rule applied consistently); keep no. 24 only if realignment makes it valid; the whole-set description is the main result and PGC1a a small exploratory section; approved finishing without redoing the cell outlines.
-- **2026-12-09 (decisions)**: test the documentation by running the example file twice (regular driver and Snakemake); fixes from those tests approved. Sharing: the lab group (`jeblab`) gets read-only access to the example folder; a second copy of the one example file goes to a separate data10 folder readable by the `gzdata440` group, and everything else stays private. Share a classifier stripped of its training images, not the full v4 project (which embeds 2025 images). One pipeline figure may be published on GitHub (not from 2025 or 2026; capture specifications only).
+- **2026-12-09 (decisions)**: test the documentation by running the example file twice (regular driver and Snakemake); fixes from those tests approved. Sharing: the lab group gets read-only access to the example folder; a second copy of the one example file goes to a separate data10 folder readable by a wider allocation group, and everything else stays private. Share a classifier stripped of its training images, not the full v4 project (which embeds 2025 images). One pipeline figure may be published on GitHub (not from 2025 or 2026; capture specifications only).
 - **2026-12-11 (decisions)**: prepare the repository for public viewing on `main`: change log moved out of `README.md` into this file; exclusion reasons in `DATA_EXCLUSIONS.md` reworded professionally; a bibliography of the main sources; reproducibility checkpoints and specifications checked, with `pipeline_config.yaml` made exact to run 3.
 
 ### Agent Modifications
@@ -74,7 +74,7 @@ Dated record of every change to this project, by the user and by AI agents: what
   - Validation (dev server, light):
     - `py_compile` passes.
     - Suite under `module load python/3.12.7` (stdlib only): 22 tests, OK, 14 skipped.
-    - Suite under a throwaway venv `/local/jbusbin/venvs/tiffio_check` (numpy 2.5.5, tifffile 2026.11.16, pyyaml): OK, 9 skipped (practice-file and Stage 3–5 tests), DeprecationWarnings raised as errors.
+    - Suite under a throwaway venv `/local/<owner>/venvs/tiffio_check` (numpy 2.5.5, tifffile 2026.11.16, pyyaml): OK, 9 skipped (practice-file and Stage 3–5 tests), DeprecationWarnings raised as errors.
     - PowerShell is not available on SciClone, so `setup_lab_windows.ps1` still needs `-DryRun` and a full run on the lab PC.
 - **2026-11-23 (Claude Opus 5.5, branch `fix/reconcile-io-scripts`, after user commit `85db0f5`)**: Phase B, HPC hardening and the first real-data run.
   - User actions:
@@ -198,7 +198,7 @@ Dated record of every change to this project, by the user and by AI agents: what
     - `min_volume_um3` raised from 0.05 to 0.10 (about 3 voxels) to drop 1–2-voxel noise specks.
     - The unused `anisotropy` key was removed.
   - Test 05d checks that a touching pair splits into 2, a 3-slice rod stays 1, two touching 3 × 3 puncta split into 2, and unknown engines are rejected. **33/33 pass on bora.**
-  - With h-maxima seeds, #39 frame 0 gives 37 objects (previously 103 with the old nearest-seed partition). Endfoot overlay: `/sciclone/scr30/jbusbin/mito_qc_png/endfoot_ws_S39_t0.png`.
+  - With h-maxima seeds, #39 frame 0 gives 37 objects (previously 103 with the old nearest-seed partition). Endfoot overlay: `/sciclone/scr30/<owner>/mito_qc_png/endfoot_ws_S39_t0.png`.
   - **Future task:** `manuals/future_task_representative_sample_validation.md`, a stratified random sample of the real archive. It includes a watershed vs Cellpose (stock and fine-tuned, GPU) comparison on hand-annotated touching mitochondria. The user approved removing Cellpose if it fails there.
   - Also updated `mitochondria_hpc_pipeline_plan.md` (Phase 4 status + Checkpoint 4), `pipeline_agent_spec.md` and `manuals/ilastik_training_protocol.md`.
 - **2026-11-24 (Claude Opus 5.5, evening)**: full-run orchestration, dress rehearsal, ilastik v2 diagnosis, ground-truth benchmark, Stage 4/5 guards.
@@ -211,7 +211,7 @@ Dated record of every change to this project, by the user and by AI agents: what
     - `run_pipeline_slurm.bash`: per-stage `.done` markers, `TMPDIR` on scratch (bora `/local` is the 10 GB root fs), 1-CPU default;
     - watershed frames run in parallel.
     - Main-session change: stage hashes no longer include the git HEAD (any commit would have re-run every movie); the script sha256 still covers code changes.
-  - **Dress rehearsal** on the practice `.sld` (run `rehearsal1`, `/sciclone/scr30/jbusbin/mito_rehearsal/`):
+  - **Dress rehearsal** on the practice `.sld` (run `rehearsal1`, `/sciclone/scr30/<owner>/mito_rehearsal/`):
     - scan → merge → extract (3 series, 12 min) → canary (S18/S20 QC exit 3, S39 PASS) → stage3 (S39 skipped by its marker in 1 s; model refit memory ×1.47, time ×2.2) → stage45 (`aftercorr`; S18/S20 cancelled; S39 4 min 11 s, 12.3 GB) → aggregate;
     - outputs: `failures.csv` lists both QC failures with contrast; tables of 321 spots, 60 tracks, 16 events; protocol tag `dt120.0_dz1.00_dxy0.188`;
     - re-running stage45 was a no-op (2 s per task).
@@ -252,7 +252,7 @@ Dated record of every change to this project, by the user and by AI agents: what
 - **2026-11-30 (Claude Opus 5.5)**: archive transfer to lab-group storage and collector fixes.
   - **User**:
     - name-filtered the 8.66 TB backup drive on the lab PC: 4,739 MITO / 4,445 REVIEW / 2,044 MITO_PHOTOACTIVATABLE / 18,741 NOT_MITO files; 1,366 raw `.sld`; 13 duplicate copies removed;
-    - started the Globus transfer of **MITO: 223 movies, 1,450.9 GiB, ~73 MB/s, ~6 h** from drive F: to **`/sciclone/scr10/jeblab/bestman_lab_data/archive/`** (new lab group `jeblab`, setgid, group-only);
+    - started the Globus transfer of **MITO: 223 movies, 1,450.9 GiB, ~73 MB/s, ~6 h** from drive F: to **`/sciclone/scr10/<lab_group>/bestman_lab_data/archive/`** (new lab group, setgid, group-only);
     - REVIEW (322 movies, 1,615.2 GiB) waits for the PI.
     - The pilot copies in the user's personal `data10` were deleted (user approved).
   - **Notes**:
@@ -333,7 +333,7 @@ Dated record of every change to this project, by the user and by AI agents: what
       - rebuilds Stage 3 from the raw OME-TIFF for sampled frames, using each movie's own drift, crop and mask;
       - reproduces the real `mito_norm` exactly (r = 1.0);
       - varies one step at a time; outputs PNG sheets and metrics.
-      - Results: `/sciclone/data10/jbusbin/mito_pipeline/preproc_sweep_2026-12-06/SWEEP_README.md`.
+      - Results: `/sciclone/data10/<owner>/mito_pipeline/preproc_sweep_2026-12-06/SWEEP_README.md`.
     - Findings (corrected the same day after the 11-movie run and `check_claims.py`; the first version recommended four Stage 3 changes and v5):
       - **No Stage 3 change is justified by the data.** The combined change scored worse than current Stage 3 in 10 of 11 movies (AUC), and a top-hat of r30 alone in 8 of 11.
       - The bright spots the top-hat leaves around the Mar9th soma are mostly real: 36 of 41 are also bright in the raw image.
@@ -346,7 +346,7 @@ Dated record of every change to this project, by the user and by AI agents: what
   - **v4 in production, full run 2 queued (2026-12-07)**:
     - User decisions: classifier v4; raw-contrast gate 3 → 10σ (`pipeline_config.yaml`).
     - 11 coded plasmid H/I movies extracted. `mito_run2_2026-12-07` submitted: 97 movies, Stages 3–5 → aggregate → panels (jobs 780825–780832). Scratch `mito_work_v4`, outputs `outputs_v4`; run 1's v3 results are untouched.
-    - New `scripts/make_validation_panels.py`: image sheets for checking segmentation, tracks and fission/fusion events by eye. Run 2's go to `/sciclone/data10/jbusbin/mito_pipeline/run2_visual_check/START_HERE.md`.
+    - New `scripts/make_validation_panels.py`: image sheets for checking segmentation, tracks and fission/fusion events by eye. Run 2's go to `/sciclone/data10/<owner>/mito_pipeline/run2_visual_check/START_HERE.md`.
     - **Caution:** in 24 sampled fission/fusion events (4 movies) the agent saw no clear split or merge. Treat event counts as unvalidated until checked by the user.
   - **Full run 2 finished, manual review recorded (2026-12-08)**:
     - `mito_run2_2026-12-07`: 73 of 97 movies complete, 3 stopped by the 10σ gate, 21 excluded.
@@ -357,7 +357,7 @@ Dated record of every change to this project, by the user and by AI agents: what
     - `pipeline_config.yaml`: `allow_track_splitting` and `allow_track_merging` false. `aggregate_results.py`: event table and columns dropped; `--review-csv` adds the review verdicts and `main_set` to `qc_dashboard.csv`. Tests 06 (updated) and 09i (new).
     - New `config/movie_conditions.csv` (condition, outline, copies) and `scripts/describe_run.py`.
     - Checks: objects per frame identical to run 2; tracks over the 73 reviewed movies 19,633 → 25,055; no split/merge links. Test suite: 51 run, 3 skipped, 1 error (05b: deleting a temp folder on NFS, known).
-    - **Results** (`/sciclone/data10/jbusbin/mito_pipeline/run3_results/`; one value per recording; main set = good segmentation and tracks, each recording once: 50 recordings. The number of animals is unknown: the meaning of "t1", "t2" in the file names is not known (user, 2026-12-08), so recordings may not be independent):
+    - **Results** (`/sciclone/data10/<owner>/mito_pipeline/run3_results/`; one value per recording; main set = good segmentation and tracks, each recording once: 50 recordings. The number of animals is unknown: the meaning of "t1", "t2" in the file names is not known (user, 2026-12-08), so recordings may not be independent):
 
       | Measure | Recordings | Median | Quartiles |
       |---|---|---|---|
@@ -369,10 +369,10 @@ Dated record of every change to this project, by the user and by AI agents: what
 
       Medians are similar over all 65 kept recordings, with a 1 µm Z step only, and without the main-set movies whose other label is also green.
     - **Exploratory PGC1a: no claim.** Knockdown (2 recordings) is smaller, shorter and moves more than its control (4), but all 4 controls show only part of a cell, and image quality alone can give this pattern. Adding the excluded H d5 S04 makes the two groups overlap in size (0.84 vs 0.81–1.25 µm³).
-  - **MitoLandscape check (2026-12-08)**: new `scripts/make_cell_body_check.py` draws the detected cell body of the 19 whole-cell main-set recordings: `/sciclone/data10/jbusbin/mito_pipeline/run3_results/cell_body_check/START_HERE.md`. **User's verdicts:** right in 15, too big in 38 and 45, wrong in 56, and 70 is two cells (recorded in `config/movie_conditions.csv`). The return of results to the lab (Phase 6) is planned for later (user).
+  - **MitoLandscape check (2026-12-08)**: new `scripts/make_cell_body_check.py` draws the detected cell body of the 19 whole-cell main-set recordings: `/sciclone/data10/<owner>/mito_pipeline/run3_results/cell_body_check/START_HERE.md`. **User's verdicts:** right in 15, too big in 38 and 45, wrong in 56, and 70 is two cells (recorded in `config/movie_conditions.csv`). The return of results to the lab (Phase 6) is planned for later (user).
     - **Results (14 cells, one value per cell):** a median of 24 % of mitochondria are inside the cell body (quartiles 16–40 %), and the typical distance from it is 20 µm (2–55 µm). Moving mitochondria show no preferred direction (52 % away, 10 cells). Figure: `run3_results/mitolandscape.png`.
   - **Time series, one example (2026-12-08)**: new `scripts/plot_time_series.py`; figure `run3_results/time_series/time_series_57.png`. In no. 57, mitochondria travel up the process during the first 6 min while others stay put, so this is not drift. Number, length and movement show no clear trend over 24 min. The recording is cut at 24 min, because the drift correction fails after that.
-  - **Cleanup, backup first (2026-12-08)**: run folders, job scripts, logs, checks, run 3's label files and a bundle of all git branches copied from scratch to `/sciclone/data10/jbusbin/mito_pipeline/run_records/`. Nothing deleted.
+  - **Cleanup, backup first (2026-12-08)**: run folders, job scripts, logs, checks, run 3's label files and a bundle of all git branches copied from scratch to `/sciclone/data10/<owner>/mito_pipeline/run_records/`. Nothing deleted.
   - **Pipeline graphic (2026-12-09)**: `docs/images/pipeline_graphic.png`, shown at the top. Made by `scripts/pipeline_graphic_data.py` (replays Stage 3 with the pipeline's own functions; must match the stored `mito_norm` exactly) and `scripts/make_pipeline_graphic.py`; both scripts and their tests are git-ignored at the user's request. Rules built in: refuses any path with a 2025/2026 year; prints capture specifications only. The movement value is left blank for this recording because its drift correction jumps in 2 frames (movement is reported only from steady recordings). Design and plan: `docs/superpowers/`.
   - **Cleanup and documentation check (2026-12-09)**, with the user's approval:
     - Label backup gzipped (71 GB -> 86 MB; all 93 decompress to the scratch originals, sha256). Job 785914.
@@ -388,14 +388,15 @@ Dated record of every change to this project, by the user and by AI agents: what
     - Log messages: Stage 4 no longer says "Cellpose" unless the config selects it; Stage 5 no longer prints fission/fusion counts unless split/merge links are on. No effect on results, but the `run_trackmate_sparse_lap.py` edit changes the Stage 5 hash, so Stage 5 reruns for existing movies.
     - `manuals/full_run_playbook.md`: "First test: the example file" section; full QC command; wait for extraction before the canary; fission/fusion counts removed.
     - Run 3 resource use, read from Slurm accounting: `run_records/mito_runs/mito_run3_2026-12-08/resource_use.csv` (308 tasks). Requests are sized for the largest movie of each class, so most tasks use far less (example: Stages 4-5, class M, 63 GB asked, 49.2 GB at most). The resource model is unchanged.
-    - Example folders (outside the repository): `EXAMPLE_COPY_test_data/` (README with every step, `compare_with_run3.py`; group `jeblab`, read-only) and a second copy for the `gzdata440` group in `/sciclone/data10/jbusbin/EXAMPLE_COPY_mito4d_test_data/` (the `.sld`, a stripped classifier, the plasmid table cut to the example rows, a README, checksums). The parent folders allow entry only, not listing. scr30 and data10 do not support per-user ACLs, which is why the second copy exists.
+    - Example folders (outside the repository): `EXAMPLE_COPY_test_data/` (README with every step, `compare_with_run3.py`; lab group, read-only) and a second copy for a wider allocation group in `/sciclone/data10/<owner>/EXAMPLE_COPY_mito4d_test_data/` (the `.sld`, a stripped classifier, the plasmid table cut to the example rows, a README, checksums). The parent folders allow entry only, not listing. scr30 and data10 do not support per-user ACLs, which is why the second copy exists.
     - Stripped classifier `bestman_mito_2d_v4_stripped.ilp` (545 KB, made by `models/strip_ilp.py`): the v4 project without labels or training images. Its predictions match the full v4 within ilastik's own run-to-run differences.
     - Snakemake branch (`feat/snakemake`, not merged): `extract_series` now takes the scan checkpoint's output as input; validation notes added to `workflow/README.md`.
   - **Public-release preparation (2026-12-11)**:
     - Change log moved from `README.md` to `CHANGELOG.md` (verbatim); the README links to it and to `PROMPT_LOG.md`.
     - `DATA_EXCLUSIONS.md`: reasons reworded in a formal style; content unchanged.
     - `docs/BIBLIOGRAPHY.md`: main sources (biology, methods, software, tools considered but not used), checked against Crossref.
-    - Citation fix: the MitoLandscape paper is Rodriguez Salazar et al., 2025 (not Baldwin), in `pipeline_config.yaml`, `pipeline_agent_spec.md` and `mitochondria_hpc_pipeline_plan.md`. The same wrong name remains in the docstring of `scripts/preprocess_4d_stack.py`, which is left unchanged for now because editing it changes the Stage 3 hash.
+    - Citation fix: the 2025 *Journal of Cell Biology* paper behind Stage 3 cell gating is Rodriguez Salazar et al. (it had been cited as "Baldwin et al."), in `pipeline_config.yaml`, `pipeline_agent_spec.md`, `mitochondria_hpc_pipeline_plan.md` and the docstring of `scripts/preprocess_4d_stack.py`. The docstring edit changes the Stage 3 hash, so it was made before the final run.
+    - Privacy pass before publishing `main`: personal and lab storage paths now use placeholders (`<owner>`, `<lab_group>`); the Slurm account, sharing-group names and a former student's name were made generic; the ilastik manual's username became `<your_username>`; the classifier test builds its default table path from `$USER`. `AGENTS.md` (a link to the author's private agent rules) is no longer tracked. Recording names, plasmid IDs and results stay, as part of the project. Commits now use the GitHub no-reply email.
     - `pipeline_config.yaml` now has run 3's exact values (checked by parsing both files); the only difference is the 8 GB extraction request. Changed from the previous repository file: `stage4.source: auto`, `min_c: 1`, `short_min_t: 4`, and the resource model (`time_factor` 8.0, `mem_factor` 2.625, Stage 4-5 memory 2.0 GB per GB + 8.0 GB + 4.0 GB per worker frame). Stale comments corrected. `test_09c` checks these values.
     - `config/environment/`: exact Python package lists of the CPU and GPU environments (`pip freeze`) and the versions of the external tools (Python, Java, Bio-Formats 8.5.0, SlideBook reader, ilastik 1.4.2, MitoLandscape commit, Cellpose, PyTorch). `setup_hpc_env.bash` asks only for minimum Python package versions, so these files are the record of what ran.
     - Run manifests now record uncommitted changes: `git_uncommitted` (`git status --porcelain`) and `git_diff_sha256` (hash of `git diff HEAD`), next to `git_sha`. Test `test_09l`.

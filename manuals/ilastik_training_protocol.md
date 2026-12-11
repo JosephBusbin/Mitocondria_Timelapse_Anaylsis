@@ -103,7 +103,7 @@ All other stacks are 0.184 µm/px in XY. Note the over-call: movies 1–3 have o
 
 **PowerShell (Windows)**: download and verify.
 ```powershell
-$WM   = "jbusbin"                                  # your W&M username
+$WM   = "<your_username>"                                  # your W&M username
 $Work = "$env:USERPROFILE\ilastik_v4"             # working folder for this training session
 New-Item -ItemType Directory -Force $Work | Out-Null
 Set-Location $Work
@@ -255,7 +255,7 @@ Destination: the models folder, **`/sciclone/data10/<user>/mito_pipeline/models/
 
 **PowerShell (Windows)**: size, checksum, upload.
 ```powershell
-$WM  = "jbusbin"                                         # your W&M username
+$WM  = "<your_username>"                                         # your W&M username
 $ilp = "$env:USERPROFILE\ilastik_v4\bestman_mito_2d_v4.ilp"
 (Get-Item $ilp).Length                                   # write this down
 (Get-FileHash $ilp -Algorithm SHA256).Hash.ToLower()     # write this down

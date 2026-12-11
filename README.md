@@ -53,7 +53,7 @@ Every stage writes a `.done` marker keyed to its config, code and `.ilp`, so re-
 - `manuals/windows_lab_extraction_guide.md`: lab PC setup and extraction options (including the construct filter).
 - `manuals/construct_filter_guide.md`: the filename filter, review CSV and overrides.
 - `manuals/ilastik_training_protocol.md`: training rules (in-cell Background!) and the pre-flight check (Step 7).
-- **Example data to try the pipeline:** `/sciclone/data10/jbusbin/mito_pipeline/EXAMPLE_COPY_test_data/` holds a checked COPY of one `.sld` with three main-set 4D series (run 3 nos. 22, 33, 43), the run 3 config, the expected results and step-by-step commands (`README_THIS_IS_A_COPY.md`).
+- **Example data to try the pipeline:** `/sciclone/data10/<owner>/mito_pipeline/EXAMPLE_COPY_test_data/` holds a checked COPY of one `.sld` with three main-set 4D series (run 3 nos. 22, 33, 43), the run 3 config, the expected results and step-by-step commands (`README_THIS_IS_A_COPY.md`).
 - `mitochondria_hpc_pipeline_plan.md` and `pipeline_agent_spec.md` are the ORIGINAL plan and spec; a table at the top of the plan compares them with what was built.
 - `DATA_EXCLUSIONS.md`: register of every exclusion (file / series / movie): what, why, evidence and where to look. Update it with each run's `movie_exclusions.csv`.
 - `manuals/future_task_representative_sample_validation.md`: the planned validation on a random sample of real data, including watershed vs Cellpose (its fission/fusion part is out of scope since 2026-12-08).

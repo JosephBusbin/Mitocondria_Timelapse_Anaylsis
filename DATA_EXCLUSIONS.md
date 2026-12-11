@@ -10,9 +10,9 @@ This file records every decision that removes or withholds image data from analy
 3. Note the decision in `PROMPT_LOG.md`.
 
 Paths:
-- `<archive>` = `/sciclone/scr10/jeblab/bestman_lab_data/archive`
-- `<manifests>` = `/sciclone/scr10/jeblab/bestman_lab_data/manifests`
-- `<run1>` = `/sciclone/scr30/jbusbin/mito_runs/mito_run1_2026-12-02`. Its results are also copied to `/sciclone/data10/jbusbin/mito_pipeline/outputs/_runs/mito_run1_2026-12-02/`.
+- `<archive>` = `/sciclone/scr10/<lab_group>/bestman_lab_data/archive`
+- `<manifests>` = `/sciclone/scr10/<lab_group>/bestman_lab_data/manifests`
+- `<run1>` = `/sciclone/scr30/<owner>/mito_runs/mito_run1_2026-12-02`. Its results are also copied to `/sciclone/data10/<owner>/mito_pipeline/outputs/_runs/mito_run1_2026-12-02/`.
 
 ## Tally (MITO set, first full run `mito_run1_2026-12-02`)
 
@@ -101,7 +101,7 @@ Found because the two movies of each pair gave identical Stage 3–5 metrics in 
 - **Evidence:**
   - provenance `…/outputs/2025 spring/02apr2025_73297-54282-t1d1__S12_…/…_provenance.json` (`cell_field`, `cell_mask`, crop);
   - `…_drift_shifts.csv`;
-  - diagnostic images and metrics in `/sciclone/scr30/jbusbin/qc_contrast_diag/out/`;
+  - diagnostic images and metrics in `/sciclone/scr30/<owner>/qc_contrast_diag/out/`;
   - PROMPT_LOG 2026-12-04.
 - **Update 2026-12-04:** per-cell analysis was dropped as out of scope. This movie would also fail the edge rule below: its cell mask leaves the frame by 20.7 µm.
 
@@ -110,7 +110,7 @@ Found because the two movies of each pair gave identical Stage 3–5 metrics in 
 - **Why:** raw mito contrast 2.06 σ, below the 3 σ gate (`stage3_preprocessing.raw_signal_qc.min_contrast_sigma`). Stage 3 stops with exit 3.
 - **Evidence:**
   - `<run1>/results/failures.csv`;
-  - the Stage 3 log `/sciclone/scr30/jbusbin/mito_logs/mito_run1_2026-12-02/mito_mito_run1_2026-12-02_stage3_M_c1_741899_38.out`;
+  - the Stage 3 log `/sciclone/scr30/<owner>/mito_logs/mito_run1_2026-12-02/mito_mito_run1_2026-12-02_stage3_M_c1_741899_38.out`;
   - the provenance `stage3_preprocessing_metrics.raw_mito_contrast`.
 
 **Gate raised to 10 σ (investigator, 2026-12-07). Takes effect in the next run; the mito_run1 counts above are unchanged.** It will also stop:
@@ -132,7 +132,7 @@ Decided 2026-12-04:
    - Each frame's shift from `<movie>_drift_shifts.csv` is applied (raw = registered − shift).
    - Distances are to the image edge (size from the scan inventory). Negative = out of view.
    - Flags: `LEAVES_FRAME_XY` (< 0), `NEAR_EDGE_XY` (0–5 µm, `--near-edge-xy-um`), `AT_Z_END` (cell reaches the first or last slice).
-2. The bounding box can only overstate how far a cell leaves the frame. Every flagged movie was therefore re-measured on the exact cell mask (`<movie>_cell_mask.tif` + drift) by `/sciclone/scr30/jbusbin/qc_contrast_diag/mask_edge_check.py`. Output: `<run1>/edge_mask_check.csv` (`box_margin_xy_um`, `mask_margin_xy_um`, `frame0_mask_to_edge_um`).
+2. The bounding box can only overstate how far a cell leaves the frame. Every flagged movie was therefore re-measured on the exact cell mask (`<movie>_cell_mask.tif` + drift) by `/sciclone/scr30/<owner>/qc_contrast_diag/mask_edge_check.py`. Output: `<run1>/edge_mask_check.csv` (`box_margin_xy_um`, `mask_margin_xy_um`, `frame0_mask_to_edge_um`).
 3. A movie is excluded when **both** margins are below −1 µm.
 
 **Excluded** (sorted by how far the cell leaves the frame; "touching" = the cell is already at the edge in frame 0, so the field cuts the cell from the start):
@@ -200,17 +200,17 @@ The name filter labelled 4,445 files REVIEW (no plasmid ID or mito keyword it co
 | 231–630 | `2023_ImageAnalysis/…/Vector Analysis` exports | Not relevant to this analysis | 0 (no slides) |
 | 631–3094, 3103–3519, 3558–4154, 4198–4445 | other material | Not relevant to this analysis | 61 in 40 slides, outside the H/I slides: GCaMP, GOLT golgi, zebrafish, IB4, Hoechst, yeast, slime, "AXON", photoactivatable tests. `MON_22october2021.sld` (2 series) and 2019summer `2019_jun28_d1` / `2019_june25_1-1` are of unknown construct and not taken |
 | 3520–3557 | `radial process-update/SNT summer 2021` exports | Mitochondrial labelling, but not 4D time-lapse data | 0 (TIFF exports) |
-| 4155–4197 | `Maggie '~'/…` (former student) | Not required; most likely re-exports of recordings already in `_SLD DATA FOLDERs_` | 0 |
+| 4155–4197 | `<former student>'~'/…` (former student) | Not required; most likely re-exports of recordings already in `_SLD DATA FOLDERs_` | 0 |
 
 Rule (investigator, 2026-12-05): REVIEW files are accepted only from `_SLD DATA FOLDERs_`.
 
 ## Manual review of every mito_run2 movie (investigator, 2026-12-08)
-`<run2>` = `/sciclone/scr30/jbusbin/mito_runs/mito_run2_2026-12-07`. Run 2 has 97 movies: 73 complete, 3 stopped by the 10 σ gate, 21 excluded (run 1's list).
+`<run2>` = `/sciclone/scr30/<owner>/mito_runs/mito_run2_2026-12-07`. Run 2 has 97 movies: 73 complete, 3 stopped by the 10 σ gate, 21 excluded (run 1's list).
 
 **All 73 complete movies were reviewed visually by the investigator.** A second review at this scale is not planned, given the project timeline.
 
 **How it was done**
-- **Record:** `/sciclone/data10/jbusbin/mito_pipeline/run2_visual_check/visual_check.csv` (one row per movie, sha256 `d7265714…`, finished 2026-12-08 10:50). Images and reading guide: `START_HERE.md` in the same folder, made by `scripts/make_validation_panels.py`.
+- **Record:** `/sciclone/data10/<owner>/mito_pipeline/run2_visual_check/visual_check.csv` (one row per movie, sha256 `d7265714…`, finished 2026-12-08 10:50). Images and reading guide: `START_HERE.md` in the same folder, made by `scripts/make_validation_panels.py`.
 - **Images per movie:**
   - segmentation: first and last frame, brightest Z-slice, v3 and v4 outlines, v4 probability map;
   - tracks: view from above at up to four time points;
@@ -241,10 +241,10 @@ No. 12 is also the kept copy of a duplicate pair, so that recording now leaves t
 
 **Fission and fusion are out of scope (investigator, 2026-12-08).** Image detail is not enough to tell most events by eye, so no detector, Cellpose included, can be checked against them. Do not report run 2's event counts (3,613 fissions, 3,454 fusions).
 
-**Edge rule, run 2 (exact cell mask, 2026-12-08; both excluded by the investigator, applied in run 3):** two movies marked keep = y break the > 1 µm rule: `27oct2021_PlasmidH_d3__S46` (15.65 µm, 5 of 6 frames) and `27oct2021_PlasmidH_d5__S04` (1.44 µm, 1 of 10 frames). `27oct2021_PlasmidI_d3__S14` passes (its mask stays inside). Script: `/sciclone/scr30/jbusbin/qc_contrast_diag/mask_edge_check_run2.py`.
+**Edge rule, run 2 (exact cell mask, 2026-12-08; both excluded by the investigator, applied in run 3):** two movies marked keep = y break the > 1 µm rule: `27oct2021_PlasmidH_d3__S46` (15.65 µm, 5 of 6 frames) and `27oct2021_PlasmidH_d5__S04` (1.44 µm, 1 of 10 frames). `27oct2021_PlasmidI_d3__S14` passes (its mask stays inside). Script: `/sciclone/scr30/<owner>/qc_contrast_diag/mask_edge_check_run2.py`.
 
 ## mito_run3: exclusions applied (2026-12-08)
-`<run3>` = `/sciclone/scr30/jbusbin/mito_runs/mito_run3_2026-12-08`. Same 97 movies and segmentation as run 2: **67 kept, 27 excluded, 3 stopped by the 10 σ gate.** The full list is `<run3>/movie_exclusions.csv`: run 1's 21 plus these 6.
+`<run3>` = `/sciclone/scr30/<owner>/mito_runs/mito_run3_2026-12-08`. Same 97 movies and segmentation as run 2: **67 kept, 27 excluded, 3 stopped by the 10 σ gate.** The full list is `<run3>/movie_exclusions.csv`: run 1's 21 plus these 6.
 
 | No. | Movie | Reason | Decided by |
 |---|---|---|---|
@@ -253,7 +253,7 @@ No. 12 is also the kept copy of a duplicate pair, so that recording now leaves t
 | 8 | `27oct2021_PlasmidH_d5__S04` | cell out of view by 1.44 µm, last frame only | investigator (edge rule, applied consistently) |
 | 24 | `18dec2021_jeb09_jr19_T1L_d1-3 (2)__S31` (auto aligned) | wrong target | agent, on the investigator's condition below |
 
-**No. 24** is a realigned copy of S25, which the edge rule already excludes (r = 1.0). Realignment was tested to see whether it would bring the cell within the rule. It does (0 µm out of view), but the outline holds only a hazy blob and none of the bright mitochondria. Image: `/sciclone/scr30/jbusbin/qc_contrast_diag/run3_checks/no24.png`.
+**No. 24** is a realigned copy of S25, which the edge rule already excludes (r = 1.0). Realignment was tested to see whether it would bring the cell within the rule. It does (0 µm out of view), but the outline holds only a hazy blob and none of the bright mitochondria. Image: `/sciclone/scr30/<owner>/qc_contrast_diag/run3_checks/no24.png`.
 
 **Copies (kept in the run, counted once in the summaries):** 16 is the same recording as 44, and 32 the same as 30; 44 and 30 count. 26 and 34 are probably one recording (r 0.74–0.84), but different cells are outlined, so both count. This leaves **65 recordings kept, 50 in the main set.**
 

@@ -9,3 +9,5 @@ scripts/make_pipeline_graphic.py
 scripts/test_pipeline_graphic.py
 # Agent planning workspace
 .superpowers/
+# Agent operating rules: a link to the author's home folder, kept local (2026-12-11)
+AGENTS.md

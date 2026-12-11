@@ -14,7 +14,7 @@ Scientific & Algorithmic Sequence:
        drift without canceling out true intracellular mitochondrial transport.
   3. 3D Auto-Cropping: Computes a padded 3D bounding box around the registered radial glial cell
      arbor, reducing downstream RAM and compute time by 60%–80%.
-  4. Cytosolic 3D ROI Gating (Baldwin et al., 2025, JCB; Negri et al., 2025, Front. Cell Dev. Biol.):
+  4. Cytosolic 3D ROI Gating (Rodriguez Salazar et al., 2025, JCB; Negri et al., 2025, Front. Cell Dev. Biol.):
      - Generates an exact 3D binary cell mask (*_cell_mask.tif) via Gaussian smoothing,
        Triangle thresholding, largest 3D connected-component filtering, and hole filling.
      - Dilates the cell mask by 1.5 um using an exact 3D Euclidean Distance Transform (O(N)
